@@ -6,7 +6,7 @@
 @group(0) @binding(3) var<storage, read> attrs1: array<u32>;
 @group(0) @binding(4) var<storage, read> attrs2: array<u32>;
 @group(0) @binding(5) var<storage, read> attrs3: array<u32>;
-@group(0) @binding(6) var<storage, read> mips: array<u32>;
+@group(0) @binding(6) var<storage, read> mips: array<u32>;      // coverage and filament; for empty bricks, how many bricks away the next plastic is
 @group(0) @binding(7) var<storage, read> layers: array<vec4<f32>>; // z_top, height, time (0–1), 0
 @group(0) @binding(8) var<storage, read> mats: array<vec4<f32>>;   // per filament: (linear rgb, roughness), (k rgb, surface)
 
@@ -55,10 +55,11 @@ fn layer_near(z: f32, hint: i32) -> i32 {
 
 fn attr_at(i: u32) -> u32 {
     let chunk = P.vol1.w;
+    // Almost every print fits the first buffer, and integer division is slow.
+    if i < chunk { return attrs0[i]; }
     let b = i / chunk;
     let o = i - b * chunk;
     switch b {
-        case 0u: { return attrs0[o]; }
         case 1u: { return attrs1[o]; }
         case 2u: { return attrs2[o]; }
         default: { return attrs3[o]; }
@@ -78,8 +79,12 @@ fn max_layer() -> i32 { return i32(P.frame.w); }
 // Stored attribute at a voxel, or EMPTY. CORE bricks return a synthetic solid attribute. Hidden features and
 // layers above the clip read as EMPTY.
 fn voxel(ix: i32, iy: i32, iz: i32) -> u32 {
+    return shown(voxel_raw(ix, iy, iz), iz);
+}
+
+// An attribute of layer iz as the view shows it.
+fn shown(a: u32, iz: i32) -> u32 {
     if iz > max_layer() { return EMPTY; }
-    let a = voxel_raw(ix, iy, iz);
     if a != EMPTY && ((P.setting.w >> ((a >> FEATURE_SHIFT) & 15u)) & 1u) != 0u { return EMPTY; }
     return a;
 }
@@ -88,7 +93,11 @@ fn voxel(ix: i32, iy: i32, iz: i32) -> u32 {
 // has hidden).
 fn voxel_raw(ix: i32, iy: i32, iz: i32) -> u32 {
     if !in_volume(ix, iy, iz) { return EMPTY; }
-    let e = grid[brick_index(ix, iy, iz)];
+    return voxel_in(grid[brick_index(ix, iy, iz)], ix, iy, iz);
+}
+
+// The same for a voxel whose brick entry is already known.
+fn voxel_in(e: u32, ix: i32, iy: i32, iz: i32) -> u32 {
     if e == 0u { return EMPTY; }
     if (e & BRICK_CORE) != 0u {
         return (e & 15u) | (5u << FEATURE_SHIFT) | (127u << EDGE_SHIFT);
@@ -129,34 +138,30 @@ fn miss() -> Hit {
     return h;
 }
 
-// 3 × 3 edge distances around a voxel in its layer (index = (dy+1)*3 + (dx+1)).
-struct Edges { e: array<f32, 9> }
+// 3 × 3 edge distances around a voxel in its layer: one row per dy, x to z = dx −1 to 1. Vectors rather than an array,
+// which GPUs would keep in memory because the index isn't known in advance.
+struct Edges { lo: vec3<f32>, mid: vec3<f32>, hi: vec3<f32> }
+
+fn edge_row(ix: i32, iy: i32, iz: i32) -> vec3<f32> {
+    return vec3<f32>(edge_of(voxel(ix - 1, iy, iz)), edge_of(voxel(ix, iy, iz)), edge_of(voxel(ix + 1, iy, iz)));
+}
 
 fn load_edges(ix: i32, iy: i32, iz: i32) -> Edges {
-    var E: Edges;
-    for (var dy = -1; dy <= 1; dy++) {
-        for (var dx = -1; dx <= 1; dx++) {
-            E.e[(dy + 1) * 3 + dx + 1] = edge_of(voxel(ix + dx, iy + dy, iz));
-        }
-    }
-    return E;
+    return Edges(edge_row(ix, iy - 1, iz), edge_row(ix, iy, iz), edge_row(ix, iy + 1, iz));
 }
 
 // Bilinear edge distance and its gradient at local position (lx, ly) ∈ [0,1)² inside the centre voxel.
-fn edge_eval(E: ptr<function, Edges>, l: vec2<f32>) -> vec3<f32> {
+fn edge_eval(E: Edges, l: vec2<f32>) -> vec3<f32> {
     let u = l - 0.5;
-    let cx = select(0, -1, u.x < 0.0);
-    let cy = select(0, -1, u.y < 0.0);
-    let fx = u.x - f32(cx);
-    let fy = u.y - f32(cy);
-    let i00 = (cy + 1) * 3 + cx + 1;
-    let e00 = (*E).e[i00];
-    let e10 = (*E).e[i00 + 1];
-    let e01 = (*E).e[i00 + 3];
-    let e11 = (*E).e[i00 + 4];
-    let v = mix(mix(e00, e10, fx), mix(e01, e11, fx), fy);
-    let gx = mix(e10 - e00, e11 - e01, fy) / vr();
-    let gy = mix(e01 - e00, e11 - e10, fx) / vr();
+    let low = u < vec2<f32>(0.0);
+    let f = u + select(vec2<f32>(0.0), vec2<f32>(1.0), low);
+    let r0 = select(E.mid, E.lo, low.y);
+    let r1 = select(E.hi, E.mid, low.y);
+    let e0 = select(r0.yz, r0.xy, low.x);
+    let e1 = select(r1.yz, r1.xy, low.x);
+    let v = mix(mix(e0.x, e0.y, f.x), mix(e1.x, e1.y, f.x), f.y);
+    let gx = mix(e0.y - e0.x, e1.y - e1.x, f.y) / vr();
+    let gy = mix(e1.x - e0.x, e1.y - e0.y, f.x) / vr();
     return vec3<f32>(v, gx, gy);
 }
 
@@ -184,13 +189,12 @@ fn band_offset(iz: i32) -> vec2<f32> {
     return w * amp * (0.7 * vec2<f32>(cos(ph), sin(ph)) + 0.8 * j);
 }
 
-// Signed distance (positive inside) at world p inside voxel (ix, iy, iz); `bo` shifts the layer in XY (banding).
-fn wall_sdf(E: ptr<function, Edges>, p: vec3<f32>, ix: i32, iy: i32, iz: i32, close: bool, bo: vec2<f32>) -> vec4<f32> {
+// Signed distance (positive inside) at world p inside voxel (ix, iy) of a layer from zb, h tall; `bo` shifts the layer
+// in XY (banding).
+fn wall_sdf(E: Edges, p: vec3<f32>, ix: i32, iy: i32, zb: f32, h: f32, close: bool, bo: vec2<f32>) -> vec4<f32> {
     let r = vr();
     let l = vec2<f32>((p.x - P.vol0.x) / r - f32(ix), (p.y - P.vol0.y) / r - f32(iy));
     let eg = edge_eval(E, clamp(l, vec2<f32>(0.0), vec2<f32>(0.9999)));
-    let zb = z_bot(iz);
-    let h = layers[iz].y;
     let u = (p.z - zb) / h;
     if u < 0.0 { return vec4<f32>(-1.0, eg.y, eg.z, 0.0); }
     // The field moved by bo: e(p − bo) ≈ e(p) − ∇e·bo.
@@ -232,9 +236,11 @@ fn voxel_surface(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, c: vec3<i32>, a
     }
     let footprint = t0 * P.cam_up.w;
     let close = footprint < 0.5 * vr() && !shadow;
-    var E = load_edges(c.x, c.y, c.z);
+    let E = load_edges(c.x, c.y, c.z);
+    let zb = z_bot(c.z);
+    let lh = layers[c.z].y;
     let bo = band_offset(c.z);
-    let s0 = wall_sdf(&E, ro + rd * t0, c.x, c.y, c.z, close, bo);
+    let s0 = wall_sdf(E, ro + rd * t0, c.x, c.y, zb, lh, close, bo);
     if s0.x >= 0.0 {
         h.t = t0;
         h.kind = 1u;
@@ -253,15 +259,15 @@ fn voxel_surface(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, c: vec3<i32>, a
     var ta = t0;
     for (var i = 1; i <= n; i++) {
         let tb = mix(t0, t1, f32(i) / f32(n));
-        let sb = wall_sdf(&E, ro + rd * tb, c.x, c.y, c.z, close, bo);
+        let sb = wall_sdf(E, ro + rd * tb, c.x, c.y, zb, lh, close, bo);
         if sb.x >= 0.0 {
             var lo = ta;
             var hi = tb;
             for (var k = 0; k < 10; k++) {
                 let tm = 0.5 * (lo + hi);
-                if wall_sdf(&E, ro + rd * tm, c.x, c.y, c.z, close, bo).x >= 0.0 { hi = tm; } else { lo = tm; }
+                if wall_sdf(E, ro + rd * tm, c.x, c.y, zb, lh, close, bo).x >= 0.0 { hi = tm; } else { lo = tm; }
             }
-            let sh = wall_sdf(&E, ro + rd * hi, c.x, c.y, c.z, close, bo);
+            let sh = wall_sdf(E, ro + rd * hi, c.x, c.y, zb, lh, close, bo);
             let g = vec3<f32>(-sh.y, -sh.z, sh.w);
             h.t = hi;
             h.kind = 1u;
@@ -318,6 +324,9 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
         let e = grid[bi];
         let bc = vec3<i32>(c.x >> 3u, c.y >> 3u, c.z >> 3u);
         var skip = e == 0u;
+        // Bricks around this one that are empty too and can be crossed with it.
+        var around = 0;
+        if skip { around = i32(mips[bi]) - 1; }
         if !skip && lod_ok && t * pix > 8.0 * r {
             let m = mips[bi];
             let cov = f32((m >> 8u) & 255u) / 255.0;
@@ -334,11 +343,13 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
             skip = true;
         }
         if skip {
-            // Leave the brick.
-            let xb = P.vol0.x + f32(bc.x * 8 + select(0, 8, step.x > 0)) * r;
-            let yb = P.vol0.y + f32(bc.y * 8 + select(0, 8, step.y > 0)) * r;
-            let l_lo = bc.z * 8;
-            let l_hi = min(bc.z * 8 + 7, n_l - 1);
+            // Leave the brick, or the empty block around it.
+            let lo = (bc - around) * 8;
+            let hi = (bc + around) * 8 + 7;
+            let xb = P.vol0.x + f32(select(lo.x, hi.x + 1, step.x > 0)) * r;
+            let yb = P.vol0.y + f32(select(lo.y, hi.y + 1, step.y > 0)) * r;
+            let l_lo = max(lo.z, 0);
+            let l_hi = min(hi.z, n_l - 1);
             let zb = select(cell_bot(l_lo), z_top(l_hi), step.z > 0);
             let tx = (xb - ro.x) * inv.x;
             let ty = (yb - ro.y) * inv.y;
@@ -350,11 +361,11 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
             t = max(tm, t);
             p = ro + rd * t;
             var nc = vec3<i32>(i32(floor((p.x - P.vol0.x) / r)), i32(floor((p.y - P.vol0.y) / r)), c.z);
-            nc.x = clamp(nc.x, bc.x * 8, bc.x * 8 + 7);
-            nc.y = clamp(nc.y, bc.y * 8, bc.y * 8 + 7);
+            nc.x = clamp(nc.x, lo.x, hi.x);
+            nc.y = clamp(nc.y, lo.y, hi.y);
             nc.z = clamp(layer_near(p.z, c.z), l_lo, l_hi);
-            if axis == 0u { nc.x = bc.x * 8 + select(-1, 8, step.x > 0); }
-            if axis == 1u { nc.y = bc.y * 8 + select(-1, 8, step.y > 0); }
+            if axis == 0u { nc.x = select(lo.x - 1, hi.x + 1, step.x > 0); }
+            if axis == 1u { nc.y = select(lo.y - 1, hi.y + 1, step.y > 0); }
             if axis == 2u { nc.z = select(l_lo - 1, l_hi + 1, step.z > 0); }
             c = nc;
             if !in_volume(c.x, c.y, c.z) { break; }
@@ -371,7 +382,7 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
         var nax = 0u;
         if ty < tm { tm = ty; nax = 1u; }
         if tz < tm { tm = tz; nax = 2u; }
-        let a = voxel(c.x, c.y, c.z);
+        let a = shown(voxel_in(e, c.x, c.y, c.z), c.z);
         if a != EMPTY {
             // Shadow rays: away from their origin, solid voxels are opaque boxes and shells are empty; only near the
             // start does the sub-voxel surface matter (it keeps a surface from shadowing itself).

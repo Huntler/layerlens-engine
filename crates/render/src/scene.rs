@@ -175,6 +175,32 @@ fn layer_bytes(v: &Volume) -> Vec<u8> {
     bytemuck::cast_slice(&l).to_vec()
 }
 
+/// The brick mips with, for each empty brick, how many bricks away the nearest one with plastic is (the larger of the
+/// distances along x, y and z), so rays can cross empty space in large steps.
+fn with_distances(mips: &[u32], grid: &[u32], dims: [u32; 3]) -> Vec<u32> {
+    let [nx, ny, nz] = dims.map(|d| d as i64);
+    let far = dims.iter().copied().max().unwrap_or(1).max(1);
+    let mut d: Vec<u32> = grid.iter().map(|&e| if e == 0 { far } else { 0 }).collect();
+    // One sweep up and one down, each taking the neighbours already visited, gives the exact distance.
+    let visited: Vec<[i64; 3]> = (0..13).map(|i| [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1]).collect();
+    let mut relax = |i: i64, sign: i64| {
+        let at = [i % nx, i / nx % ny, i / (nx * ny)];
+        if d[i as usize] == 0 {
+            return;
+        }
+        for o in &visited {
+            let [x, y, z] = [at[0] + sign * o[0], at[1] + sign * o[1], at[2] + sign * o[2]];
+            if (0..nx).contains(&x) && (0..ny).contains(&y) && (0..nz).contains(&z) {
+                d[i as usize] = d[i as usize].min(d[((z * ny + y) * nx + x) as usize] + 1);
+            }
+        }
+    };
+    let n = grid.len() as i64;
+    (0..n).for_each(|i| relax(i, 1));
+    (0..n).rev().for_each(|i| relax(i, -1));
+    mips.iter().zip(d).map(|(&m, d)| if d == 0 { m } else { d }).collect()
+}
+
 /// Bounds of solid voxels, all and without wipe tower / skirt.
 fn voxel_bounds(v: &Volume) -> (Bounds, Bounds) {
     let merge = |(a, m): (Bounds, Bounds), (b, n): (Bounds, Bounds)| (a.union(&b), m.union(&n));
@@ -292,7 +318,7 @@ impl Scene {
         if v.attrs.len() > 4 * chunk {
             log::error!("attribute data exceeds four bindings; the far end of the volume will read as empty");
         }
-        buffers.push(buf(device, "ll mips", bytemuck::cast_slice(&v.mips)));
+        buffers.push(buf(device, "ll mips", bytemuck::cast_slice(&with_distances(&v.mips, &v.brick_grid, v.brick_dims))));
         buffers.push(buf(device, "ll layers", &layer_bytes(v)));
         // The material table, then the string candidates (R5): three vec4 per wire after the 32 material entries.
         let mut mat_data = material_bytes(filaments);
