@@ -90,9 +90,8 @@ fn main() {
         let hero = render::Camera::hero_for(&setting.def);
         let scene = render::Scene::new(&device, &queue, &volume, &filaments, setting);
         let (camera, light) = (camera.unwrap_or(hero), render::Light::default());
-        let still = |samples| {
-            render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples, denoise: true }).expect("render")
-        };
+        let still =
+            |samples| render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples, denoise: true }).expect("render");
         // The first picture compiles the shaders and wakes the GPU up.
         still(16);
         let mut image = None;

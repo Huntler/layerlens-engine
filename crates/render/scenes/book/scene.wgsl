@@ -16,7 +16,8 @@ const COVER_BOTTOM: f32 = -16.5;
 const TABLE_Z: f32 = -60.0;
 const PILLOW_X: f32 = 212.0;
 const PILLOW_Y: f32 = 196.0;
-const BOOK_HMAX: f32 = 0.5;
+// Nothing in the scene is higher: rays start here on the way down and end here on the way up.
+const BOOK_HMAX: f32 = 0.001;
 
 fn page_height(q: vec2<f32>) -> f32 {
     let ax = abs(q.x);
@@ -25,8 +26,8 @@ fn page_height(q: vec2<f32>) -> f32 {
 }
 
 fn pillow_r(q: vec2<f32>) -> f32 {
-    let a = pow(abs(q.x) / PILLOW_X, 4.0) + pow(abs(q.y) / PILLOW_Y, 4.0);
-    return pow(a, 0.25);
+    let s = q * q / vec2<f32>(PILLOW_X * PILLOW_X, PILLOW_Y * PILLOW_Y);
+    return sqrt(length(s));
 }
 
 fn book_field(q: vec2<f32>) -> vec2<f32> {
@@ -41,7 +42,8 @@ fn book_field(q: vec2<f32>) -> vec2<f32> {
     let rr = pillow_r(q);
     if rr < 1.0 {
         var h = TABLE_Z + 70.0 * pow(max(1.0 - pow(rr, 2.2), 0.0), 0.8);
-        let pip = 2.2 * exp(-pow((rr - 0.975) / 0.012, 2.0));
+        let pd = (rr - 0.975) / 0.012;
+        let pip = 2.2 * exp(-pd * pd);
         h += pip;
         // Pressed down round the book.
         let d = length(max(vec2<f32>(ax - COVER_W, ay - COVER_H), vec2<f32>(0.0)));
@@ -65,23 +67,34 @@ fn trace_book(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> SHit {
     h.t = BIG;
     let c = P.center.xy;
     if rd.z >= 0.0 && ro.z > BOOK_HMAX { return h; }
-    var t = 0.0;
-    if ro.z > BOOK_HMAX { t = (BOOK_HMAX - ro.z) / rd.z; }
+    // Only the box around the pillow needs marching; outside it there is just the table.
+    let inv = 1.0 / select(rd, vec3<f32>(1e-12), abs(rd) < vec3<f32>(1e-12));
+    let ta = (vec3<f32>(c - vec2<f32>(PILLOW_X, PILLOW_Y), TABLE_Z - 0.5) - ro) * inv;
+    let tb = (vec3<f32>(c + vec2<f32>(PILLOW_X, PILLOW_Y), BOOK_HMAX) - ro) * inv;
+    let tn = min(ta, tb);
+    let tf = max(ta, tb);
+    var t = max(max(tn.x, tn.y), max(tn.z, 0.0));
+    let t_end = min(min(tf.x, tf.y), min(tf.z, tmax));
     var tprev = t;
+    var gprev = 0.0;
     let lxy = length(rd.xy);
     for (var i = 0; i < 320; i++) {
-        if t > tmax { return h; }
+        if t > t_end { break; }
         let p = ro + rd * t;
-        if p.z < TABLE_Z - 0.5 || (rd.z >= 0.0 && p.z > BOOK_HMAX) { break; }
         let f = book_field(p.xy - c);
         let gap = p.z - f.x;
         if gap < 0.0 {
             var lo = tprev;
             var hi = t;
+            // Where a straight line between the two gaps crosses zero is almost always it; steps in the height (the
+            // book's sides) need the bisection.
+            var tm = mix(lo, hi, gprev / max(gprev - gap, 1e-9));
             for (var k = 0; k < 14; k++) {
-                let tm = 0.5 * (lo + hi);
                 let pm = ro + rd * tm;
-                if pm.z - book_field(pm.xy - c).x < 0.0 { hi = tm; } else { lo = tm; }
+                let gm = pm.z - book_field(pm.xy - c).x;
+                if abs(gm) < 2e-4 { hi = tm; break; }
+                if gm < 0.0 { hi = tm; } else { lo = tm; }
+                tm = 0.5 * (lo + hi);
             }
             let ph = ro + rd * hi;
             let q = ph.xy - c;
@@ -99,6 +112,7 @@ fn trace_book(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> SHit {
             return h;
         }
         tprev = t;
+        gprev = gap;
         t += max(gap / (abs(rd.z) + 2.5 * lxy), 0.04);
     }
     // Beyond the march: the oak table plane.
