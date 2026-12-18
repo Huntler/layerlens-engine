@@ -526,50 +526,56 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
         let kl = key_sample(pe, rng);
         let l = kl.xyz;
         let nl_ = dot(n, l);
-        if kl.w > 0.0 && nl_ > 0.0 && dot(ng, l) > 0.0 && !occluded(pe, l, P.light_n.w, rng) {
-            o.rad += thr * brdf(n, v, l, s.albedo, s.rough, s.metal) * P.key.xyz * kl.w * key_scale * nl_ * mix(1.0, s.cavity, 0.5);
+        // What the key light adds unless the shadow ray is blocked. That ray is traced last, when the surface is no longer
+        // needed: values kept across a traversal don't fit the GPU's registers and spill to memory.
+        var lit = vec3<f32>(0.0);
+        if kl.w > 0.0 && nl_ > 0.0 && dot(ng, l) > 0.0 {
+            lit = thr * brdf(n, v, l, s.albedo, s.rough, s.metal) * P.key.xyz * kl.w * key_scale * nl_ * mix(1.0, s.cavity, 0.5);
         }
         if is_backlit && b == 0u && hit.kind == 1u {
             o.rad += backlit(p - ng * 0.004, rd) * P.misc.y;
         }
         if quick {
             o.rad += thr * s.albedo * s.cavity * sky(normalize(n + vec3<f32>(0.0, 0.0, 0.6))) * select(1.0, 0.3, is_backlit);
-            break;
         }
         let surf = thr * s.albedo * s.cavity;
-        if b == max_b - 1u {
+        let last = b == max_b - 1u;
+        if last && !quick {
             // Out of bounces: what a blocked sky sample sees, roughly.
             o.rad += surf * 0.18 * P.zenith.xyz;
-            break;
         }
-        // One cosine-weighted sky sample with occlusion out to 30 mm; if it is blocked, the path continues there.
-        // Metals pick their specular lobe with probability `metal` instead and look further (120 mm).
-        // With F_GLOSS, dielectrics also pick a GGX reflection lobe (F0 = 0.04) with a Fresnel-driven probability,
-        // so shiny non-metals reflect their surroundings (the sky, the scene, the print), not only the key light;
-        // the diffuse branch then carries (1 − F).
-        var d: vec3<f32>;
-        var next = surf;
-        var reach = 30.0;
-        let gloss = (P.setting.z & F_GLOSS) != 0u;
-        let fv = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
-        let ps = select(0.0, 0.1 + 0.5 * fv, gloss);
-        if s.metal > 0.0 && rng_next(rng) < s.metal {
-            let lobe = metal_sample(n, ng, v, s.albedo, s.rough, rng);
-            if all(lobe.w == vec3<f32>(0.0)) { break; }
-            d = lobe.d;
-            next = thr * lobe.w;
-            reach = 120.0;
-        } else if gloss && rng_next(rng) < ps {
-            let lobe = metal_sample(n, ng, v, vec3<f32>(0.04), s.rough, rng);
-            if all(lobe.w == vec3<f32>(0.0)) { break; }
-            d = lobe.d;
-            next = thr * lobe.w * mix(1.0, s.cavity, 0.5) / ps;
-            reach = 120.0;
-        } else {
-            d = cosine_sample(n, rng);
-            if dot(d, ng) <= 0.0 { d = reflect(d, ng); }
-            if gloss { next = surf * (1.0 - fv) / (1.0 - ps); }
+        var d = vec3<f32>(0.0);
+        var next = vec3<f32>(0.0);
+        var reach = 0.0; // 0: the path ends here
+        if !last {
+            // One cosine-weighted sky sample with occlusion out to 30 mm; if it is blocked, the path continues there.
+            // Metals pick their specular lobe with probability `metal` instead and look further (120 mm).
+            // With F_GLOSS, dielectrics also pick a GGX reflection lobe (F0 = 0.04) with a Fresnel-driven probability,
+            // so shiny non-metals reflect their surroundings (the sky, the scene, the print), not only the key light;
+            // the diffuse branch then carries (1 − F).
+            reach = 30.0;
+            next = surf;
+            let gloss = (P.setting.z & F_GLOSS) != 0u;
+            let fv = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
+            let ps = select(0.0, 0.1 + 0.5 * fv, gloss);
+            if s.metal > 0.0 && rng_next(rng) < s.metal {
+                let lobe = metal_sample(n, ng, v, s.albedo, s.rough, rng);
+                d = lobe.d;
+                next = thr * lobe.w;
+                reach = select(120.0, 0.0, all(lobe.w == vec3<f32>(0.0)));
+            } else if gloss && rng_next(rng) < ps {
+                let lobe = metal_sample(n, ng, v, vec3<f32>(0.04), s.rough, rng);
+                d = lobe.d;
+                next = thr * lobe.w * mix(1.0, s.cavity, 0.5) / ps;
+                reach = select(120.0, 0.0, all(lobe.w == vec3<f32>(0.0)));
+            } else {
+                d = cosine_sample(n, rng);
+                if dot(d, ng) <= 0.0 { d = reflect(d, ng); }
+                if gloss { next = surf * (1.0 - fv) / (1.0 - ps); }
+            }
         }
+        if any(lit > vec3<f32>(0.0)) && !occluded(pe, l, P.light_n.w, rng) { o.rad += lit; }
+        if reach == 0.0 { break; }
         let h2 = world_trace(pe, d, reach, true, true, rng);
         if h2.kind == 0u {
             o.rad += next * sky(d);

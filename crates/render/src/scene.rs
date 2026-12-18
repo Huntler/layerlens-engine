@@ -509,3 +509,19 @@ fn make_group0(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffers: &
     entries.push(wgpu::BindGroupEntry { binding: 8, resource: mats.as_entire_binding() });
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ll scene"), layout, entries: &entries })
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn empty_bricks_know_how_far_the_plastic_is() {
+        let dims = [7u32, 5, 6];
+        let at = |i: usize| [i % 7, i / 7 % 5, i / 35].map(|v| v as i32);
+        let full = [3usize, 100, 207];
+        let grid: Vec<u32> = (0..210).map(|i| u32::from(full.contains(&i))).collect();
+        let got = super::with_distances(&[99; 210], &grid, dims);
+        for (i, d) in got.into_iter().enumerate() {
+            let near = full.iter().map(|&f| (0..3).map(|a| at(i)[a].abs_diff(at(f)[a])).max().unwrap()).min().unwrap();
+            assert_eq!(d, if near == 0 { 99 } else { near }, "brick {i}");
+        }
+    }
+}

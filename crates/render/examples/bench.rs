@@ -14,6 +14,7 @@ use render::wgpu;
 
 const SIDE: u32 = 1440;
 
+/// Toolpaths, filaments, voxel size and scene.
 type Print = (gcode::Toolpaths, Vec<optics::Filament>, voxel::Resolution, render::Setting);
 
 /// LayerLens: a sliced file in the studio.
@@ -77,7 +78,8 @@ fn main() {
     let info = device.adapter_info();
     println!("{} ({:?}), {SIDE}x{SIDE}, {spp} samples, median of {runs}", info.name, info.backend);
     let close = render::Camera { yaw: 0.3, pitch: 0.8, zoom: 2.5, pan: [0.0, 0.0] };
-    let cases: [(&str, &dyn Fn() -> Print, Option<render::Camera>); 5] = [
+    type Case<'a> = (&'a str, &'a dyn Fn() -> Print, Option<render::Camera>);
+    let cases: [Case; 5] = [
         ("layerlens-benchy", &|| sliced("benchy-medium.gcode.3mf"), None),
         ("layerlens-fox", &|| sliced("multi-color-big.gcode.3mf"), None),
         ("layerlens-fox-close", &|| sliced("multi-color-big.gcode.3mf"), Some(render::Camera { zoom: 5.0, ..close })),

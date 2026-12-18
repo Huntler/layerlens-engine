@@ -113,9 +113,10 @@ fn voxel_in(e: u32, ix: i32, iy: i32, iz: i32) -> u32 {
 
 fn is_solid(a: u32) -> bool { return a != EMPTY && (a & SHELL) == 0u; }
 
-fn edge_of(a: u32) -> f32 {
-    if a == EMPTY { return -EDGE_RANGE * vr(); }
-    return (f32((a >> EDGE_SHIFT) & 127u) - 63.5) / 63.5 * EDGE_RANGE * vr();
+// An attribute's edge distance as stored; empty voxels read as the farthest outside.
+fn edge_code(a: u32) -> u32 {
+    if a == EMPTY { return 0u; }
+    return (a >> EDGE_SHIFT) & 127u;
 }
 
 struct Hit {
@@ -138,31 +139,28 @@ fn miss() -> Hit {
     return h;
 }
 
-// 3 × 3 edge distances around a voxel in its layer: one row per dy, x to z = dx −1 to 1. Vectors rather than an array,
-// which GPUs would keep in memory because the index isn't known in advance.
-struct Edges { lo: vec3<f32>, mid: vec3<f32>, hi: vec3<f32> }
-
-fn edge_row(ix: i32, iy: i32, iz: i32) -> vec3<f32> {
-    return vec3<f32>(edge_of(voxel(ix - 1, iy, iz)), edge_of(voxel(ix, iy, iz)), edge_of(voxel(ix + 1, iy, iz)));
+// The stored edge distances of the 3 × 3 voxels around one, in its layer: a word per row (y − 1 to y + 1) with 7 bits per
+// voxel. Nine floats would not fit the GPU's registers next to a ray's state and spill to memory.
+fn edge_row(ix: i32, iy: i32, iz: i32) -> u32 {
+    return edge_code(voxel(ix - 1, iy, iz)) | (edge_code(voxel(ix, iy, iz)) << 7u) | (edge_code(voxel(ix + 1, iy, iz)) << 14u);
 }
 
-fn load_edges(ix: i32, iy: i32, iz: i32) -> Edges {
-    return Edges(edge_row(ix, iy - 1, iz), edge_row(ix, iy, iz), edge_row(ix, iy + 1, iz));
+fn load_edges(ix: i32, iy: i32, iz: i32) -> vec3<u32> {
+    return vec3<u32>(edge_row(ix, iy - 1, iz), edge_row(ix, iy, iz), edge_row(ix, iy + 1, iz));
 }
 
 // Bilinear edge distance and its gradient at local position (lx, ly) ∈ [0,1)² inside the centre voxel.
-fn edge_eval(E: Edges, l: vec2<f32>) -> vec3<f32> {
+fn edge_eval(E: vec3<u32>, l: vec2<f32>) -> vec3<f32> {
     let u = l - 0.5;
     let low = u < vec2<f32>(0.0);
     let f = u + select(vec2<f32>(0.0), vec2<f32>(1.0), low);
-    let r0 = select(E.mid, E.lo, low.y);
-    let r1 = select(E.hi, E.mid, low.y);
-    let e0 = select(r0.yz, r0.xy, low.x);
-    let e1 = select(r1.yz, r1.xy, low.x);
+    let shift = select(vec2<u32>(7u, 14u), vec2<u32>(0u, 7u), low.x);
+    let e0 = (vec2<f32>((vec2<u32>(select(E.y, E.x, low.y)) >> shift) & vec2<u32>(127u)) - 63.5);
+    let e1 = (vec2<f32>((vec2<u32>(select(E.z, E.y, low.y)) >> shift) & vec2<u32>(127u)) - 63.5);
     let v = mix(mix(e0.x, e0.y, f.x), mix(e1.x, e1.y, f.x), f.y);
-    let gx = mix(e0.y - e0.x, e1.y - e1.x, f.y) / vr();
-    let gy = mix(e1.x - e0.x, e1.y - e0.y, f.x) / vr();
-    return vec3<f32>(v, gx, gy);
+    let gx = mix(e0.y - e0.x, e1.y - e1.x, f.y);
+    let gy = mix(e1.x - e0.x, e1.y - e0.y, f.x);
+    return vec3<f32>(v * vr(), gx, gy) * (EDGE_RANGE / 63.5);
 }
 
 fn bulge(u: f32, h: f32) -> f32 {
@@ -191,7 +189,7 @@ fn band_offset(iz: i32) -> vec2<f32> {
 
 // Signed distance (positive inside) at world p inside voxel (ix, iy) of a layer from zb, h tall; `bo` shifts the layer
 // in XY (banding).
-fn wall_sdf(E: Edges, p: vec3<f32>, ix: i32, iy: i32, zb: f32, h: f32, close: bool, bo: vec2<f32>) -> vec4<f32> {
+fn wall_sdf(E: vec3<u32>, p: vec3<f32>, ix: i32, iy: i32, zb: f32, h: f32, close: bool, bo: vec2<f32>) -> vec4<f32> {
     let r = vr();
     let l = vec2<f32>((p.x - P.vol0.x) / r - f32(ix), (p.y - P.vol0.y) / r - f32(iy));
     let eg = edge_eval(E, clamp(l, vec2<f32>(0.0), vec2<f32>(0.9999)));
@@ -219,67 +217,37 @@ fn face_of(n: vec3<f32>) -> u32 {
     return 0u;
 }
 
-// Finds the surface inside one voxel between t0 and t1.
-fn voxel_surface(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, c: vec3<i32>, a: u32, axis: u32, step: vec3<i32>, shadow: bool) -> Hit {
-    var h = miss();
-    let wall = (a & (WALL | SHELL)) != 0u;
-    if !wall {
-        if (a & SHELL) == 0u {
-            h.t = t0;
-            h.kind = 1u;
-            h.attr = a;
-            h.cell = c;
-            h.n = axis_normal(axis, step);
-            h.face = face_of(h.n);
-        }
-        return h;
-    }
-    let footprint = t0 * P.cam_up.w;
-    let close = footprint < 0.5 * vr() && !shadow;
+// Finds the surface inside one wall or shell voxel between t0 and t1: its normal and distance (NO_SURFACE: none).
+const NO_SURFACE: f32 = -1.0;
+
+fn voxel_surface(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, c: vec3<i32>, axis: u32, step: vec3<i32>, shadow: bool) -> vec4<f32> {
+    let close = t0 * P.cam_up.w < 0.5 * vr() && !shadow;
     let E = load_edges(c.x, c.y, c.z);
     let zb = z_bot(c.z);
     let lh = layers[c.z].y;
     let bo = band_offset(c.z);
-    let s0 = wall_sdf(E, ro + rd * t0, c.x, c.y, zb, lh, close, bo);
-    if s0.x >= 0.0 {
-        h.t = t0;
-        h.kind = 1u;
-        h.attr = a;
-        h.cell = c;
-        if axis == 2u {
-            h.n = axis_normal(axis, step);
-        } else {
-            let g = vec3<f32>(-s0.y, -s0.z, s0.w);
-            h.n = select(axis_normal(axis, step), normalize(g), length(g) > 1e-4);
+    // The surface lies between lo (outside) and hi (inside).
+    var lo = t0;
+    var hi = t0;
+    if wall_sdf(E, ro + rd * t0, c.x, c.y, zb, lh, close, bo).x < 0.0 {
+        let n = select(5, 9, close);
+        var i = 1;
+        for (; i <= n; i++) {
+            hi = mix(t0, t1, f32(i) / f32(n));
+            if wall_sdf(E, ro + rd * hi, c.x, c.y, zb, lh, close, bo).x >= 0.0 { break; }
+            lo = hi;
         }
-        h.face = select(0u, face_of(h.n), axis == 2u);
-        return h;
-    }
-    let n = select(5, 9, close);
-    var ta = t0;
-    for (var i = 1; i <= n; i++) {
-        let tb = mix(t0, t1, f32(i) / f32(n));
-        let sb = wall_sdf(E, ro + rd * tb, c.x, c.y, zb, lh, close, bo);
-        if sb.x >= 0.0 {
-            var lo = ta;
-            var hi = tb;
-            for (var k = 0; k < 10; k++) {
-                let tm = 0.5 * (lo + hi);
-                if wall_sdf(E, ro + rd * tm, c.x, c.y, zb, lh, close, bo).x >= 0.0 { hi = tm; } else { lo = tm; }
-            }
-            let sh = wall_sdf(E, ro + rd * hi, c.x, c.y, zb, lh, close, bo);
-            let g = vec3<f32>(-sh.y, -sh.z, sh.w);
-            h.t = hi;
-            h.kind = 1u;
-            h.attr = a;
-            h.cell = c;
-            h.n = select(axis_normal(axis, step), normalize(g), length(g) > 1e-4);
-            h.face = 0u;
-            return h;
+        if i > n { return vec4<f32>(0.0, 0.0, 0.0, NO_SURFACE); }
+        for (var k = 0; k < 10; k++) {
+            let tm = 0.5 * (lo + hi);
+            if wall_sdf(E, ro + rd * tm, c.x, c.y, zb, lh, close, bo).x >= 0.0 { hi = tm; } else { lo = tm; }
         }
-        ta = tb;
+    } else if axis == 2u {
+        return vec4<f32>(axis_normal(axis, step), t0);
     }
-    return h;
+    let sh = wall_sdf(E, ro + rd * hi, c.x, c.y, zb, lh, close, bo);
+    let g = vec3<f32>(-sh.y, -sh.z, sh.w);
+    return vec4<f32>(select(axis_normal(axis, step), normalize(g), length(g) > 1e-4), hi);
 }
 
 fn safe_inv(x: f32) -> f32 {
@@ -403,8 +371,18 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
                 if !in_volume(c.x, c.y, c.z) { break; }
                 continue;
             }
-            let h = voxel_surface(ro, rd, t, max(tm, t), c, a, axis, step, shadow);
-            if h.kind != 0u { return h; }
+            var h = vec4<f32>(axis_normal(axis, step), t);
+            if (a & (WALL | SHELL)) != 0u { h = voxel_surface(ro, rd, t, max(tm, t), c, axis, step, shadow); }
+            if h.w != NO_SURFACE {
+                res.t = h.w;
+                res.kind = 1u;
+                res.attr = a;
+                res.cell = c;
+                res.n = h.xyz;
+                // A wall's surface is a side, however its bead curves, unless the ray came through the top or bottom.
+                res.face = select(0u, face_of(h.xyz), axis == 2u && h.w == t);
+                return res;
+            }
         }
         t = max(tm, t);
         axis = nax;
