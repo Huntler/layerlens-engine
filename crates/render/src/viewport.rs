@@ -158,6 +158,7 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
     let strength = if opts.imperfections.is_finite() { opts.imperfections.clamp(0.0, 1.0) } else { 0.0 };
     let strength = if view.color_by == ColorBy::Filament { strength } else { 0.0 };
     let imp = m.imperfections.weights().map(|w| w * strength);
+    let line_relief = if opts.line_relief.is_finite() { opts.line_relief.clamp(0.0, 10.0) } else { 1.0 };
     Params {
         vol0: [info.origin[0], info.origin[1], info.r, info.nozzle],
         vol1: [info.dims[0], info.dims[1], info.dims[2], info.attr_chunk],
@@ -187,7 +188,7 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
         lens: [f.k1, f.half_diag * s, job.slices.0.max(1) as f32, job.slices.1 as f32],
         light_c: area.map_or([0.0; 4], |a| [a.center[0], a.center[1], a.center[2], 1.0]),
         light_u: area.map_or([0.0; 4], |a| [a.u[0], a.u[1], a.u[2], a.norm]),
-        light_v: area.map_or([0.0; 4], |a| [a.v[0], a.v[1], a.v[2], 0.0]),
+        light_v: area.map_or([0.0, 0.0, 0.0, line_relief], |a| [a.v[0], a.v[1], a.v[2], line_relief]),
         light_n: area.map_or([0.0, 0.0, 0.0, SHADOW_REACH], |a| [a.n[0], a.n[1], a.n[2], SHADOW_REACH]),
         imp0: [imp[0], imp[1], imp[2], imp[3]],
         imp1: [imp[4], imp[5], imp[6], if imp[1] > 0.0 { info.wires as f32 } else { 0.0 }],

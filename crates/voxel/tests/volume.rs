@@ -69,3 +69,35 @@ fn classification() {
     assert!(bottom & voxel::BOTTOM != 0);
     assert_eq!(voxel::decode(v.voxel(((205.0 - v.origin[0]) / v.r) as i64, y, 0).expect("red")).filament, 2);
 }
+
+/// Printing a line the other way round gives the same voxels: direction and side of the line are stored alike.
+#[test]
+fn a_line_looks_the_same_in_both_directions() {
+    use layerlens_toolpath::{Bounds, Feature, Header, Layer, Report, Segment, Tool, Toolpaths};
+    let build = |a, b| {
+        let s = Segment { a, b, width: 0.45, filament: 0, feature: Feature::Top, seam_start: false };
+        let mut p = Toolpaths {
+            layers: vec![Layer { z_top: 0.2, height: 0.2, segments: vec![s], ..Default::default() }],
+            tools: vec![Tool::default()],
+            header: Header { nozzle_diameter: 0.4, ..Default::default() },
+            bounds: Bounds::EMPTY,
+            model_bounds: Bounds::EMPTY,
+            report: Report::default(),
+        };
+        p.update_bounds();
+        voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build")
+    };
+    for (a, b) in [([1.0, 1.0], [5.0, 4.0]), ([1.0, 4.0], [5.0, 1.0]), ([1.0, 1.0], [5.0, 1.0]), ([1.0, 1.0], [1.0, 5.0])] {
+        let (one, other) = (build(a, b), build(b, a));
+        assert_eq!(one.attrs.len(), other.attrs.len());
+        for (x, y) in one.attrs.iter().zip(&other.attrs) {
+            // Where the voxel lies from the line's middle, as the renderer works it out.
+            let off = |a: u32| {
+                let d = voxel::decode(a);
+                [d.line * d.dir.sin(), -d.line * d.dir.cos()]
+            };
+            let (x, y) = (off(*x), off(*y));
+            assert!((x[0] - y[0]).hypot(x[1] - y[1]) < 0.1, "{a:?} to {b:?}: {x:?} and {y:?}");
+        }
+    }
+}

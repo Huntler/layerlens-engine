@@ -497,16 +497,20 @@ fn rasterize(layer: &Layer, li: usize, g: &Grid, opts: &BuildOptions) -> Slice {
             let cy = g.origin[1] + ((y as u32 + rect.y0) as f32 + 0.5) * r;
             let d = [s.b[0] - s.a[0], s.b[1] - s.a[1]];
             let mut ang = d[1].atan2(d[0]);
+            // The stored direction is folded into half a turn. The side of the line a voxel lies on must fold with it.
+            let mut side = 1.0;
             if ang < 0.0 {
                 ang += std::f32::consts::PI;
+                side = -side;
             }
             if ang >= std::f32::consts::PI {
                 ang -= std::f32::consts::PI;
+                side = -side;
             }
             let dir_q = ((ang / std::f32::consts::PI * 64.0) as u32).min(63);
             let l = d[0].hypot(d[1]).max(1e-6);
             let perp = ((cx - s.a[0]) * d[1] - (cy - s.a[1]) * d[0]) / l;
-            let line = (perp / (s.width * 0.5)).clamp(-1.0, 1.0);
+            let line = (side * perp / (s.width * 0.5)).clamp(-1.0, 1.0);
             let line_q = (((line + 1.0) * 0.5 * 63.0).round() as u32).min(63);
             let e = edge[c].max(-attr::EDGE_RANGE * r).min(attr::EDGE_RANGE * r);
             let edge_q = ((e * edge_scale + 63.5).round() as i32).clamp(0, 127) as u32;

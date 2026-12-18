@@ -27,7 +27,7 @@ struct Params {
     lens: vec4<f32>,      // radial distortion k1, half image diagonal (trace pixels), row slices, this slice
     light_c: vec4<f32>,   // area light centre, 1 = area light (0 = the infinitely distant cone)
     light_u: vec4<f32>,   // half-extent along the width, radiance normalisation
-    light_v: vec4<f32>,   // half-extent along the height, 0
+    light_v: vec4<f32>,   // half-extent along the height, strength of the lines on tops
     light_n: vec4<f32>,   // emitting normal, shadow ray reach (mm)
     imp0: vec4<f32>,      // imperfections (R5): banding, strings, support scars, layer colour
     imp1: vec4<f32>,      // dust, fingerprints, overhang bloom, string count (0 = none)

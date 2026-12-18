@@ -201,6 +201,9 @@ pub struct SettingOptions {
     /// layer colour shifts, dust, fingerprints, overhang bloom. The scene's `[imperfections]` sets the default and
     /// weights each effect; 0 renders the perfect print of before R5.
     pub imperfections: f32,
+    /// How strongly the printed lines on top surfaces show, 0–10. 1 is their real depth as shading only; more makes up
+    /// for the shadows that real grooves cast on each other in close-ups.
+    pub line_relief: f32,
 }
 
 /// The environment the print is shown in: a scene definition (a folder in `scenes/`, see [`settings`]) and the
@@ -240,6 +243,7 @@ impl Setting {
                 backlit: false,
                 reflections: true,
                 imperfections: if m.imperfections.strength.is_finite() { m.imperfections.strength.clamp(0.0, 1.0) } else { 1.0 },
+                line_relief: 1.0,
             },
             def,
         }
@@ -277,14 +281,15 @@ impl Setting {
     pub fn options_mut(&mut self) -> &mut SettingOptions {
         &mut self.options
     }
-    /// Switches to another scene with its defaults, keeping the plate, backlit, reflections, imperfections and
-    /// lens-model choices.
+    /// Switches to another scene with its defaults, keeping the plate, backlit, reflections, imperfections, line relief
+    /// and lens-model choices.
     pub fn with_def(&self, def: Arc<SettingDef>) -> Setting {
         let mut s = Setting::new(def);
         s.options.plate = self.options.plate;
         s.options.backlit = self.options.backlit;
         s.options.reflections = self.options.reflections;
         s.options.imperfections = self.options.imperfections;
+        s.options.line_relief = self.options.line_relief;
         s.options.lens.model = self.options.lens.model;
         s
     }

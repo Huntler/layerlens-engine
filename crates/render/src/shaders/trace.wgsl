@@ -411,7 +411,7 @@ fn print_surface(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<func
         s.n = n;
     } else if h.face == 1u {
         // Tops: ridges along the stored line direction.
-        var relief = 0.18 * hl;
+        var relief = 0.18 * hl * P.light_v.w;
         if feature == 8u {
             relief *= 0.15;
             s.rough -= 0.15;

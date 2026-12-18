@@ -19,8 +19,9 @@ use field::Field;
 use layerlens_toolpath::{Bounds, Feature, Header, Layer, Report, Segment, Tool, Toolpaths};
 use rayon::prelude::*;
 
-/// An extrusion line is a little wider than the nozzle.
-const LINE_PER_NOZZLE: f32 = 1.05;
+/// An extrusion line is a little wider than the nozzle: 0.45 mm for 0.4 mm, as slicers do. The renderer draws the lines on
+/// top surfaces with the same ratio; with another one they look dashed.
+const LINE_PER_NOZZLE: f32 = 1.125;
 
 /// The print as a grid of columns. Cell (0, 0) of `layers` is the corner at x = 0 and the largest y.
 #[derive(Clone, Copy, Debug)]
@@ -181,6 +182,8 @@ fn runs(n: usize, on: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
 /// no gap is left beside it.
 fn infill(field: &Field, cells: &Cells, w: f32, k: u16, out: &mut Vec<Segment>) {
     let inset = 1.5 * w;
+    // A hair wider than their distance, so nothing under them shows where two lines touch.
+    let width = 1.002 * w;
     let feature = if k == 0 { Feature::Bottom } else { Feature::SolidInfill };
     let size = [cells.size[0] as f32 * cells.cell[0], cells.size[1] as f32 * cells.cell[1]];
     let side = if k.is_multiple_of(2) { FRAC_1_SQRT_2 } else { -FRAC_1_SQRT_2 };
@@ -210,7 +213,7 @@ fn infill(field: &Field, cells: &Cells, w: f32, k: u16, out: &mut Vec<Segment>) 
             match (d >= 0.0, start) {
                 (true, None) => start = Some(cross()),
                 (false, Some(from)) => {
-                    out.push(line(at(from), at(cross()), w, feature));
+                    out.push(line(at(from), at(cross()), width, feature));
                     start = None;
                 }
                 _ => {}
