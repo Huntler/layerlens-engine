@@ -1,42 +1,27 @@
-# LayerLens
+# LayerLens Engine
 
-Photo-realistic renders of sliced 3D prints. LayerLens reads G-code (`.gcode`, `.gcode.3mf`), voxelises the
-deposited plastic and path-traces it on the GPU (wgpu: Metal, Vulkan, DX12) with layer lines, top-surface toolpaths,
-seams, colour layering and filament translucency, in a studio, on an open book on a pillow, on the print bed, or on
-a workbench cutting mat.
+Simulates multi-material 3D prints and renders them photo-realistically. The engine voxelises the deposited plastic and
+path-traces it on the GPU (wgpu: Metal, Vulkan, DX12) with layer lines, top-surface toolpaths, seams, colour layering and
+filament translucency. It has no windows, dialogs or file formats of its own: applications embed it, for example
+[LayerLens](../LayerLens), the G-code viewer.
 
-See [SPEC.md](SPEC.md) for the design and [DECISIONS.md](DECISIONS.md) for the choices and deviations.
+```
+G-code ──▶ layerlens-gcode ──▶ Toolpaths ──▶ layerlens-voxel ──▶ Volume ──▶ layerlens-render ──▶ image / widget
+```
+
+`Toolpaths` is the only input. A program without G-code can build it directly (see `layerlens-toolpath`).
+
+See [SPEC.md](SPEC.md) for the design, [DECISIONS.md](DECISIONS.md) for the choices and deviations, and the
+[scene guide](crates/render/scenes/README.md) for making scenes. SPEC and DECISIONS also cover the LayerLens app.
 
 ## Build
 
 ```sh
-cargo build --release            # library crates + the `layerlens` binary
-cargo test --release --workspace # GPU tests skip without a GPU
+cargo test --release --workspace   # GPU tests skip without a GPU
 ```
 
-Rust 2024, stable toolchain.
-
-## Use
-
-```sh
-layerlens                                        # GUI
-layerlens demo_assets/benchy-medium.gcode.3mf    # GUI with a file
-layerlens render demo_assets/multi-color-big.gcode.3mf --out fox.png --size 2048x2048 --samples 512 --setting studio
-layerlens info demo_assets/cube-simple.gcode.3mf --json
-layerlens scenes                                 # list and validate scenes
-layerlens screenshot demo_assets/benchy-medium.gcode.3mf --out ui.png --advanced   # offscreen GUI capture
-```
-
-GUI: drag orbits, Shift-drag moves the light, right/middle-drag pans, scroll zooms, double-click resets, Alt-click (or PICK IN VIEW)
-focuses. ⌘/Ctrl+O open, ⌘/Ctrl+S save scene (`.lens`), ⌘/Ctrl+⇧+S save as, ⌘/Ctrl+E save image, `1`…`9`
-scene, `[` `]` layers (LAYERS tab), Home hero camera.
-
-## Scenes
-
-The environments (studio, book on a pillow, print bed, workbench) are folders: a `scene.toml`
-manifest and a `scene.wgsl` shader each. Add your own there, or in the config folder, and they hot-reload while the
-app runs. `layerlens scenes` lists and validates them. The [scene guide](crates/render/scenes/README.md) covers the interface, the
-manifest and how to make scenes look real.
+Rust 2024, stable toolchain. Create the GPU device with `layerlens_render::required_limits`: wgpu's default limits allow
+too few storage buffers, and the renderer would panic.
 
 ## Workspace
 
@@ -48,9 +33,8 @@ manifest and how to make scenes look real.
 | `layerlens-voxel` | stadium rasteriser → sparse brick `Volume`, budget and presets |
 | `layerlens-render` | wgpu path tracer, settings, SVGF denoiser, stills, CPU reference |
 | `layerlens-egui` | `SceneView` widget for egui/eframe hosts |
-| `apps/layerlens-app` | the `layerlens` binary (GUI + CLI), `.lens` scene files, the bed and workbench scenes |
 
-The crates are the render engine and know nothing about the app. `layerlens-render` has two optional features, both on by
+`layerlens-render` has two optional features, both on by
 default: `settings-book` (the book scene and its font) and `looks` (photo post-processing).
 
 Library example: `cargo run --release -p layerlens-render --example render_file -- in.gcode out.png`.
@@ -69,10 +53,9 @@ Library example: `cargo run --release -p layerlens-render --example render_file 
 | A8 | Denoised 1 spp is closer to a 1024-spp reference than raw; bias at 256 spp below ΔE 0.5, measured on 4 × 4 averages (test). |
 | A9 | Parse 46 MB fox 0.21 s · voxelise 25 M voxels 0.54 s · first quick frame 268 ms · quick preview 1080p: Benchy 272 fps, fox 98 fps · 64 spp + denoise 1080p: Benchy 1.8 s, **fox 4.5 s (target 3 s)** · 2048² × 512 spp: **Benchy 47 s, fox 88 s (target 30 s)** · fox volume 168 MB. Not run as CI benchmarks; no RTX 3060 measurement. |
 | A10 | Examples build and run headless; `#![deny(missing_docs)]` on library crates; a garbage-input test instead of the 1 h `cargo fuzz` run. |
-| A11 | `layerlens screenshot` covers the empty state, view page, filaments page, advanced sections and 1100 × 640 (reviewed by eye); the contrast test passes. |
 
-Not done: S8 packaging (app bundle, installer, AppImage), `.bgcode`, silk anisotropy, bridge droop, rounded top edges.
+Not done: `.bgcode`, silk anisotropy, bridge droop, rounded top edges.
 
 ## Licence
 
-MIT OR Apache-2.0. Fonts: SIL OFL 1.1 (see NOTICE).
+MIT OR Apache-2.0. Font: SIL OFL 1.1 (see NOTICE).
