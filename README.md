@@ -39,6 +39,9 @@ too few storage buffers, and the renderer would panic.
 `layerlens-render` has two optional features, both on by
 default: `settings-book` (the book scene and its font) and `looks` (photo post-processing).
 
+Benchmark: `cargo run --release -p layerlens-render --example bench` times fixed scenes from both apps. Save reference images
+with `-- --save DIR` before a change and check the new ones with `-- --compare DIR`.
+
 Library example: `cargo run --release -p layerlens-render --example render_file -- in.gcode out.png`.
 
 ## Status against §16 (measured on an Apple M3 Pro, idle GPU)
@@ -53,7 +56,7 @@ Library example: `cargo run --release -p layerlens-render --example render_file 
 | A6 | Fox at Hero with 128 MB bindings drops to a coarser preset with a message (test). |
 | A7 | Identical images for identical input (test). No snapshot tests against stored images. |
 | A8 | Denoised 1 spp is closer to a 1024-spp reference than raw; bias at 256 spp below ΔE 0.5, measured on 4 × 4 averages (test). |
-| A9 | Parse 46 MB fox 0.21 s · voxelise 25 M voxels 0.54 s · first quick frame 268 ms · quick preview 1080p: Benchy 272 fps, fox 98 fps · 64 spp + denoise 1080p: Benchy 1.8 s, **fox 4.5 s (target 3 s)** · 2048² × 512 spp: **Benchy 47 s, fox 88 s (target 30 s)** · fox volume 168 MB. Not run as CI benchmarks; no RTX 3060 measurement. |
+| A9 | Parse 46 MB fox 0.21 s · voxelise 25 M voxels 0.54 s · first quick frame 105 ms · quick preview 1080p: Benchy 322 fps, fox 131 fps · 64 spp + denoise 1080p: Benchy 1.7 s, **fox 3.6 s (target 3 s)** · 2048² × 512 spp: **Benchy 42 s, fox 73 s (target 30 s)** · fox volume 168 MB. Not run as CI benchmarks; no RTX 3060 measurement. |
 | A10 | Examples build and run headless; `#![deny(missing_docs)]` on library crates; a garbage-input test instead of the 1 h `cargo fuzz` run. |
 
 Not done: `.bgcode`, silk anisotropy, bridge droop, rounded top edges.
