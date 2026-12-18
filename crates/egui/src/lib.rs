@@ -27,6 +27,11 @@ pub mod input {
     pub const ZOOM_SCROLL: f32 = 300.0;
 }
 
+/// GPU time per frame (ms) for refining while the user is doing something, so the whole window stays responsive.
+const BUSY_BUDGET_MS: f32 = 6.0;
+/// How long after the last input (seconds) refining goes back to whole samples, which converge faster.
+const BUSY_FOR: f64 = 0.3;
+
 /// Appearance of the widget.
 #[derive(Clone, Debug)]
 pub struct ViewStyle {
@@ -85,6 +90,10 @@ pub struct SceneView {
     /// Stop rendering (keep showing the last image), e.g. while a still image renders on the same GPU.
     pub paused: bool,
     last_status: Option<render::Status>,
+    /// Scene id and version and light of the last frame.
+    shown: Option<(u64, u64, Light)>,
+    /// When the user last did anything in the window (egui time in seconds).
+    last_input: Option<f64>,
 }
 
 mod wgpu_ptr {
@@ -107,6 +116,8 @@ impl SceneView {
             pick_focus: false,
             paused: false,
             last_status: None,
+            shown: None,
+            last_input: None,
         }
     }
 
@@ -215,7 +226,15 @@ impl SceneView {
         vp.resize(px, ppp);
         vp.max_samples = self.max_samples;
         vp.denoise = self.denoise;
-        let moving = response.dragged() || changed;
+        // A slider in the host that changes the scene or the light is movement too: show the quick preview.
+        let shown = (scene.id(), scene.version(), *light);
+        let edited = self.shown.replace(shown).is_some_and(|last| last != shown);
+        let moving = response.dragged() || changed || edited;
+        let (time, input) = ui.input(|i| (i.time, !i.events.is_empty()));
+        if input {
+            self.last_input = Some(time);
+        }
+        vp.frame_budget_ms = self.last_input.filter(|t| time - t < BUSY_FOR).map(|_| BUSY_BUDGET_MS);
         let status = match self.last_status {
             // Pause only once the image is presentable (64 samples or done), so a pause never freezes noise.
             Some(s) if self.paused && vp.texture().is_some() && !s.quick && (s.done || s.samples >= 64) => {
