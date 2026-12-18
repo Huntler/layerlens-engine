@@ -101,7 +101,7 @@ fn other_nozzles_and_cells_keep_the_volume() {
         let v = voxel::build(&toolpaths(&grid), Resolution::Custom(cell[0] / 2.0), &Budget::unlimited(), &(), &Cancel::new()).expect("voxels");
         let want = g.volume_mm3() * f64::from(cell[0] * cell[1] / (CELL * CELL));
         let err = v.stats.volume_mm3 / want - 1.0;
-        assert!(err.abs() < 0.01, "cell {cell:?}, nozzle {nozzle_mm}: volume off by {:.2} %", err * 100.0);
+        assert!(err.abs() < 0.005, "cell {cell:?}, nozzle {nozzle_mm}: volume off by {:.2} %", err * 100.0);
     }
 }
 
@@ -151,7 +151,8 @@ fn the_nozzle_rounds_corners() {
         100.0 - v.stats.volume_mm3 / f64::from(LAYER)
     };
     let (narrow, wide) = (cut(0.2), cut(0.4));
-    assert!(narrow > 0.0 && wide > 1.5 * narrow && wide < 0.1, "{narrow} and {wide} mm² cut");
+    // An arc of half the nozzle would cut 0.034 mm² with the wide one; the sampled outline cuts about twice that.
+    assert!(narrow > 0.0 && wide > 1.5 * narrow && wide < 2.2 * 0.0343, "{narrow} and {wide} mm² cut");
 }
 
 #[test]

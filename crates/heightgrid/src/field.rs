@@ -23,7 +23,8 @@ impl Field {
     pub fn new(cells: &Cells, nozzle: f32) -> Self {
         let [cw, ch] = cells.cell;
         let small = cw.min(ch);
-        // Fine enough to follow an arc of half the nozzle.
+        // shortcut: the lattice cuts the perimeters' corners, so a convex corner gets a radius of about 0.28 mm instead of
+        // 0.2 mm (0.4 nozzle, 0.25 mm cells). Use a finer lattice when voxels get smaller than about 0.06 mm.
         let n = (small / (0.45 * nozzle)).ceil() as usize;
         let step = [cw / n as f32, ch / n as f32];
         let size = [(cells.size[0] + 2) * n, (cells.size[1] + 2) * n];

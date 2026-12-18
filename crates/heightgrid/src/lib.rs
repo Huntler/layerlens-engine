@@ -5,7 +5,7 @@
 //! of the voxeliser.
 //!
 //! The outline of a layer is the stepped outline of its cells, with convex corners rounded and inner corners filled, both
-//! with half the nozzle's width. Details narrower than a line are kept, although a real printer might drop them.
+//! with about half the nozzle's width (convex ones come out up to 0.1 mm rounder). Details narrower than a line are kept, although a real printer might drop them.
 //!
 //! There are no seams and no travels, so the renderer draws neither seam marks nor strings.
 #![deny(missing_docs)]
