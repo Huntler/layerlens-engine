@@ -909,7 +909,7 @@ pub fn still(
 }
 
 /// [`still`] with progress ("RENDERING IMAGE", 0–1, after every batch of samples) and cancellation, checked between
-/// batches (a batch is at most 16 samples of one 1024² tile, well under a second on current GPUs).
+/// batches (a batch is at most the work of 16 samples of one 1024² tile, about a second or less on an M3 Pro).
 #[allow(clippy::too_many_arguments)]
 pub fn still_with_progress(
     device: &wgpu::Device,
@@ -962,12 +962,31 @@ pub fn still_developed(
     Ok(img)
 }
 
+/// Most pixels × samples in one batch of a still: 16 samples of a 1024² tile with its apron.
+const BATCH_PIXEL_SAMPLES: u32 = 16 * 1088 * 1088;
+
 fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
     let (device, queue, scene) = (r.device, r.queue, r.scene);
+    // Optional per-pass GPU timing (timestamp queries): LAYERLENS_PROF=1 prints total trace and filter time.
+    let prof = std::env::var("LAYERLENS_PROF").is_ok();
+    let mut timer = if prof { Timer::new(device, queue) } else { None };
+    let mut acc = (0.0f32, 0.0f32, 0u32);
+    let flush = |timer: &mut Option<Timer<Work>>, device: &wgpu::Device, queue: &wgpu::Queue, acc: &mut (f32, f32, u32)| {
+        let Some(t) = timer.as_mut() else { return };
+        for (_w, tr, fi) in t.collect(device, queue) {
+            acc.0 += tr.unwrap_or(0.0);
+            acc.1 += fi.unwrap_or(0.0);
+            acc.2 += 1;
+        }
+    };
     let opts = r.opts;
     let (w, h) = (r.size[0].clamp(1, 4096), r.size[1].clamp(1, 4096));
-    let tile = 1024u32;
     let apron = if opts.denoise { 32u32 } else { 0 };
+    // One tile up to 2048² pixels, if the image (plus apron) fits in a buffer, so ordinary sizes do not trace the apron
+    // overlap between tiles again. Bigger images use 1024 px tiles: they gain little and would need over 1 GB of buffers.
+    let binding = device.limits().max_storage_buffer_binding_size;
+    let single = w * h <= 2048 * 2048 && (w + 2 * apron) as u64 * (h + 2 * apron) as u64 * 16 <= binding;
+    let tile = if single { w.max(h) } else { 1024u32 };
     let mut frame = r.camera.frame_lens(&scene.bounds(), &scene.setting().def, [w, h], 1.0, scene.setting().options().lens.model);
     if let Some(f) = r.framing {
         // Roll first (about the view axis), then aim, so the print lands exactly on the aimed pixel.
@@ -976,8 +995,8 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
             frame = frame.aimed(frame.target, px);
         }
     }
-    let cap = (tile + 2 * apron) * (tile + 2 * apron);
-    if cap as u64 * 16 > device.limits().max_storage_buffer_binding_size {
+    let cap = (tile.min(w) + 2 * apron) * (tile.min(h) + 2 * apron);
+    if cap as u64 * 16 > binding {
         return Err(Error::Budget("tile buffers exceed the storage binding limit".into()));
     }
     let mut pixels = if linear { Vec::new() } else { vec![0u8; (w * h * 4) as usize] };
@@ -999,12 +1018,14 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
                 target = Some(Target::new(device, full[0] * full[1], full));
             }
             let t = target.as_mut().expect("target");
+            // Bigger tiles take fewer samples per batch, so cancelling stays quick and no GPU watchdog fires.
+            let batch = (BATCH_PIXEL_SAMPLES / (full[0] * full[1])).clamp(1, 16);
             let mut done = 0;
             while done < spp_total {
                 if r.cancel.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
-                let spp = 16.min(spp_total - done);
+                let spp = batch.min(spp_total - done);
                 let last = done + spp >= spp_total;
                 let job = Job {
                     frame,
@@ -1024,8 +1045,9 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
                     slices: (1, 0),
                     develop: true,
                 };
-                t.run(device, queue, scene, r.light, &job, None);
+                t.run(device, queue, scene, r.light, &job, timer.as_mut().map(|t| (t, Work { spp, slices: 1, px: 0, scene: scene.id() })));
                 device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| Error::Readback(e.to_string()))?;
+                flush(&mut timer, device, queue, &mut acc);
                 done += spp;
                 work_done += spp as u64;
                 r.progress.report("RENDERING IMAGE", work_done as f32 / total_work.max(1) as f32);
@@ -1050,6 +1072,14 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
                 }
             }
         }
+    }
+    // Flush the timer's deferred resolves.
+    if prof {
+        for _ in 0..6 {
+            device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| Error::Readback(e.to_string()))?;
+            flush(&mut timer, device, queue, &mut acc);
+        }
+        eprintln!("[prof] frames={} trace {:.1} ms  filter {:.1} ms", acc.2, acc.0, acc.1);
     }
     let metadata = still_metadata(r, spp_total);
     Ok(if linear {
@@ -1091,12 +1121,15 @@ fn _assert_send_sync() {
     f::<Setting>();
 }
 
-/// Debug output (`LAYERLENS_DEBUG=normals|albedo|faces`), for development only.
+/// Debug output and measurement gates (`LAYERLENS_DEBUG=normals|albedo|faces|notrans|noimp|noshadow`), for development only.
 fn debug_mode() -> f32 {
     match std::env::var("LAYERLENS_DEBUG").as_deref() {
         Ok("normals") => 1.0,
         Ok("albedo") => 2.0,
         Ok("faces") => 3.0,
+        Ok("notrans") => 4.0,
+        Ok("noimp") => 5.0,
+        Ok("noshadow") => 6.0,
         _ => 0.0,
     }
 }

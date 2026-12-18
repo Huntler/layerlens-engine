@@ -385,3 +385,24 @@ fn looks_develop_linear_stills() {
     assert_eq!(a.pixels, b.pixels);
     assert_eq!((a.width, a.height), (1100, 825), "Phone frames 4:3");
 }
+
+/// A wide still fits a device with 128 MB storage bindings, and its one big tile is split into more, smaller batches.
+#[test]
+fn wide_still_fits_small_bindings() {
+    use render::wgpu;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+    let mut limits = render::required_limits(&adapter);
+    limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.min(128 << 20);
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })).expect("device");
+    let (_, _, scene) = scene_for(&synth::cylinder(16.0, 4.0, [100.0, 100.0]), &device, &queue, Setting::studio());
+    let reports = std::sync::atomic::AtomicU32::new(0);
+    let progress = |_: &str, _: f32| {
+        reports.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    };
+    let opts = render::Still { samples: 16, denoise: true };
+    let (camera, light, cancel) = (Camera::hero(&scene), Light::default(), gcode::Cancel::new());
+    render::still_with_progress(&device, &queue, &scene, &camera, &light, [4096, 1024], opts, &progress, &cancel).expect("render");
+    assert_eq!(reports.into_inner(), 5, "the start and four batches of 4 samples");
+}

@@ -4,6 +4,12 @@
 @group(1) @binding(2) var<storage, read_write> albedo_buf: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read_write> gbuf: array<vec4<f32>>;
 
+// Measurement gates (LAYERLENS_DEBUG): 4 skips the translucency march, 5 skips imperfections, 6 skips shadow-ray
+// occlusion. Used to attribute trace cost; 0 runs everything.
+fn dbg() -> u32 {
+    return u32(P.misc.w);
+}
+
 fn sky(d: vec3<f32>) -> vec3<f32> {
     if d.z < 0.0 { return P.ground.xyz; }
     return P.horizon.xyz + (P.zenith.xyz - P.horizon.xyz) * sqrt(max(d.z, 0.0));
@@ -364,7 +370,7 @@ fn print_surface(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<func
         s.albedo = feature_color(feature);
     } else if (flags & F_BY_TIME) != 0u {
         s.albedo = time_ramp(layers[iz].z);
-    } else if bounce == 0u && h.lod == 0u {
+    } else if bounce == 0u && h.lod == 0u && dbg() != 4u {
         var inward = -h.n;
         if h.face == 0u {
             inward = -normalize(vec3<f32>(h.n.xy, 0.0));
@@ -446,7 +452,9 @@ fn print_surface(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<func
             s.n = normalize(h.n + vec3<f32>(nn * 0.3, (vnoise(p.yx * 2.0) - 0.5) * 0.3, 0.0));
         }
     }
-    imperfect(&s, h, p, iz, feature, fil, bounce);
+    if dbg() != 5u {
+        imperfect(&s, h, p, iz, feature, fil, bounce);
+    }
     if (flags & F_CUT) != 0u && iz == max_layer() && max_layer() < nl() - 1 && h.face == 1u {
         s.albedo = mix(s.albedo, vec3<f32>(0.26, 0.11, 0.92), 0.35);
     }
@@ -574,7 +582,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
                 if gloss { next = surf * (1.0 - fv) / (1.0 - ps); }
             }
         }
-        if any(lit > vec3<f32>(0.0)) && !occluded(pe, l, P.light_n.w, rng) { o.rad += lit; }
+        if any(lit > vec3<f32>(0.0)) && (dbg() == 6u || !occluded(pe, l, P.light_n.w, rng)) { o.rad += lit; }
         if reach == 0.0 { break; }
         let h2 = world_trace(pe, d, reach, true, true, rng);
         if h2.kind == 0u {
@@ -603,6 +611,10 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let row = ((gid.y >> 3u) * max(u32(P.lens.z), 1u) + u32(P.lens.w)) * 8u + (gid.y & 7u);
     if gid.x >= w || row >= hgt { return; }
     let idx = row * w + gid.x;
+    // Seed on the output-pixel coordinate, not the buffer index, so the noise realization does not depend on how
+    // the image is tiled (still tiles, viewport does not). `idx` still addresses the accumulation buffers.
+    let opx = i32(gid.x) + i32(P.out_size.z);
+    let opy = i32(row) + i32(P.out_size.w);
     let quick = (P.setting.z & F_QUICK) != 0u;
     var sum = vec3<f32>(0.0);
     var lum2 = 0.0;
@@ -610,7 +622,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let spp = max(P.frame.y, 1u);
     for (var s = 0u; s < spp; s++) {
         var rng: Rng;
-        rng.s = hash_u(idx * 9781u + hash_u(P.frame.x + s + P.frame.z * 7919u));
+        let frame_hash = hash_u(P.frame.x + s + P.frame.z * 7919u);
+        rng.s = hash_u(hash_u(bitcast<u32>(opx) ^ 0x9e3779b9u) ^ (hash_u(bitcast<u32>(opy) ^ 0x85ebca6bu) * 2654435761u) ^ frame_hash);
         var jit = vec2<f32>(0.5);
         if !quick { jit = vec2<f32>(rng_next(&rng), rng_next(&rng)); }
         let px = f32(gid.x) + jit.x + P.out_size.z;
