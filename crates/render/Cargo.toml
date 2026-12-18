@@ -30,6 +30,7 @@ rayon.workspace = true
 
 [dev-dependencies]
 layerlens-gcode.workspace = true
+layerlens-heightgrid.workspace = true
 
 [lints]
 workspace = true

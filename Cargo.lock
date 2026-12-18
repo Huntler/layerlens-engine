@@ -709,6 +709,7 @@ dependencies = [
  "bytemuck",
  "image",
  "layerlens-gcode",
+ "layerlens-heightgrid",
  "layerlens-optics",
  "layerlens-toolpath",
  "layerlens-voxel",
