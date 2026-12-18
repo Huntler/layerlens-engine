@@ -9,7 +9,8 @@ filament translucency. It has no windows, dialogs or file formats of its own: ap
 G-code ──▶ layerlens-gcode ──▶ Toolpaths ──▶ layerlens-voxel ──▶ Volume ──▶ layerlens-render ──▶ image / widget
 ```
 
-`Toolpaths` is the only input. A program without G-code can build it directly (see `layerlens-toolpath`).
+`Toolpaths` is the only input. `layerlens-heightgrid` makes it from a grid of column heights without
+G-code; other programs can build it directly (see `layerlens-toolpath`).
 
 See [SPEC.md](SPEC.md) for the design, [DECISIONS.md](DECISIONS.md) for the choices and deviations, and the
 [scene guide](crates/render/scenes/README.md) for making scenes. SPEC and DECISIONS also cover the LayerLens app.
@@ -29,6 +30,7 @@ too few storage buffers, and the renderer would panic.
 |---|---|
 | `layerlens-toolpath` | the print as data (`Toolpaths`): the only input of the voxeliser and renderer |
 | `layerlens-gcode` | parser + interpreter → `Toolpaths`; `.gcode.3mf`; `synth` fixtures |
+| `layerlens-heightgrid` | grid of column heights + filament swaps → `Toolpaths` with perimeters and ±45° infill |
 | `layerlens-optics` | filaments, TD model, colour maths, library (TOML) |
 | `layerlens-voxel` | stadium rasteriser → sparse brick `Volume`, budget and presets |
 | `layerlens-render` | wgpu path tracer, settings, SVGF denoiser, stills, CPU reference |

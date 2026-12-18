@@ -1,0 +1,17 @@
+[package]
+name = "layerlens-heightgrid"
+description = "Turns a grid of column heights with filament swaps into LayerLens toolpaths."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+layerlens-toolpath.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+layerlens-voxel.workspace = true
+
+[lints]
+workspace = true

@@ -684,6 +684,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "layerlens-heightgrid"
+version = "0.1.0"
+dependencies = [
+ "layerlens-toolpath",
+ "layerlens-voxel",
+ "rayon",
+]
+
+[[package]]
 name = "layerlens-optics"
 version = "0.1.0"
 dependencies = [

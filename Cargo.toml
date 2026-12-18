@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/toolpath", "crates/gcode", "crates/optics", "crates/voxel", "crates/render", "crates/egui"]
+members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optics", "crates/voxel", "crates/render", "crates/egui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 layerlens-toolpath = { path = "crates/toolpath", version = "0.1.0" }
 layerlens-gcode = { path = "crates/gcode", version = "0.1.0" }
+layerlens-heightgrid = { path = "crates/heightgrid", version = "0.1.0" }
 layerlens-voxel = { path = "crates/voxel", version = "0.1.0" }
 layerlens-optics = { path = "crates/optics", version = "0.1.0" }
 layerlens-render = { path = "crates/render", version = "0.1.0" }
