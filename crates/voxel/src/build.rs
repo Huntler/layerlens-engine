@@ -32,7 +32,8 @@ pub fn estimate_bytes(paths: &Toolpaths, r: f32) -> Estimate {
     let bz = (paths.layers.len() as u64).div_ceil(8);
     let grid = bx * by * bz * 4;
     let records = (voxels / 120).max(1);
-    let masks = records * 64;
+    // Two 512-bit masks per record (occupancy and solid), PERFORMANCE.md item 3.
+    let masks = records * 128;
     let attrs = voxels * 4;
     Estimate { voxels, total: attrs + masks + records * 4 + grid * 2, attrs, largest_other: masks.max(grid) }
 }
@@ -139,6 +140,7 @@ pub(crate) fn build_at(
     let mut brick_grid = vec![0u32; nb];
     let mut mips = vec![0u32; nb];
     let mut masks = Vec::new();
+    let mut solid_masks = Vec::new();
     let mut offsets = Vec::new();
     let mut attrs: Vec<u32> = Vec::new();
     let mut stats = Stats::default();
@@ -155,6 +157,7 @@ pub(crate) fn build_at(
             }
             brick_grid[br.index] = masks.len() as u32 + 1;
             masks.push(br.mask);
+            solid_masks.push(br.solid_mask);
             offsets.push(attrs.len() as u32);
             stats.occupied += br.solid as u64;
             stats.shell += (br.attrs.len() as u32 - br.solid) as u64;
@@ -162,7 +165,7 @@ pub(crate) fn build_at(
         }
     }
     stats.bricks = masks.len() as u64;
-    stats.bytes = attrs.len() as u64 * 4 + masks.len() as u64 * 64 + offsets.len() as u64 * 4 + nb as u64 * 8 + nl as u64 * 8;
+    stats.bytes = attrs.len() as u64 * 4 + masks.len() as u64 * 128 + offsets.len() as u64 * 4 + nb as u64 * 8 + nl as u64 * 8;
     let layer_vol: f64 = paths.layers.iter().map(|l| l.height as f64).sum::<f64>() / nl as f64;
     stats.volume_mm3 = (stats.occupied + stats.core_voxels) as f64 * (r as f64 * r as f64) * layer_vol;
     progress.report("VOXELISING", 1.0);
@@ -182,6 +185,7 @@ pub(crate) fn build_at(
         layer_time: paths.layers.iter().map(|l| l.time_s).collect(),
         brick_grid,
         masks,
+        solid_masks,
         offsets,
         attrs,
         mips,
@@ -530,6 +534,8 @@ fn rasterize(layer: &Layer, li: usize, g: &Grid, opts: &BuildOptions) -> Slice {
 struct BrickOut {
     index: usize,
     mask: [u32; 16],
+    /// Bits of `mask` where the stored voxel holds plastic (no `SHELL`).
+    solid_mask: [u32; 16],
     attrs: Vec<u32>,
     solid: u32,
     mip: u32,
@@ -567,13 +573,16 @@ fn assemble_slab(slices: &[Slice], bz: u32, bd: [u32; 3]) -> SlabOut {
         }
         bin.sort_unstable_by_key(|e| e.0);
         let mut mask = [0u32; 16];
+        let mut solid_mask = [0u32; 16];
         let mut counts = [0u32; 16];
         let mut solid = 0;
         let mut attrs = Vec::with_capacity(bin.len());
         for &(l, a) in &bin {
-            mask[(l >> 5) as usize] |= 1 << (l & 31);
+            let (wi, bit) = ((l >> 5) as usize, 1u32 << (l & 31));
+            mask[wi] |= bit;
             attrs.push(a);
             if a & SHELL == 0 {
+                solid_mask[wi] |= bit;
                 solid += 1;
                 counts[(a & 0xF) as usize] += 1;
             }
@@ -584,7 +593,7 @@ fn assemble_slab(slices: &[Slice], bz: u32, bd: [u32; 3]) -> SlabOut {
         let cov = (solid * 255 / 512).min(255);
         let share2 = (counts[f2 as usize] * 255).checked_div(solid).unwrap_or(0);
         let mip = f1 | (cov << 8) | (f2 << 16) | (share2 << 24);
-        bricks.push(BrickOut { index: bz as usize * nbxy + bxy, mask, attrs, solid, mip });
+        bricks.push(BrickOut { index: bz as usize * nbxy + bxy, mask, solid_mask, attrs, solid, mip });
     }
     SlabOut { bricks }
 }

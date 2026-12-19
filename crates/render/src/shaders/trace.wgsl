@@ -1,6 +1,7 @@
 // The path tracer: camera rays, surface detail, shading, accumulation and the G-buffer.
 
 @group(1) @binding(1) var<storage, read_write> accum: array<vec4<f32>>;
+// RGB albedo sum; the fourth component is the pixel's sample count (adaptive sampling, PERFORMANCE.md item 4).
 @group(1) @binding(2) var<storage, read_write> albedo_buf: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read_write> gbuf: array<vec4<f32>>;
 
@@ -24,18 +25,28 @@ fn basis(n: vec3<f32>) -> mat3x3<f32> {
     return mat3x3<f32>(t, bt, n);
 }
 
-fn cosine_sample(n: vec3<f32>, rng: ptr<function, Rng>) -> vec3<f32> {
-    let u1 = rng_next(rng);
-    let u2 = rng_next(rng);
+// Fixed dimensions of the low-discrepancy sequence (qmc in common.wgsl): 0-1 the pixel jitter, 2-3 the lens
+// sample, then six per bounce: the key light (2), the metal and gloss coins (2) and the lobe (2). The coverage
+// coins in the volume walk (shadow and bounce rays alike) and the translucency march have no fixed place: they
+// draw from the per-sample pool (qmc_next), so branches that take a different number of draws never shift what
+// the fixed dimensions mean.
+const DIM_JIT: u32 = 0u;
+const DIM_LENS: u32 = 2u;
+const DIM_BOUNCE0: u32 = 4u;
+const DIMS_PER_BOUNCE: u32 = 6u;
+
+fn cosine_sample(n: vec3<f32>, rng: ptr<function, Rng>, dim: u32) -> vec3<f32> {
+    let u1 = qmc(rng, dim);
+    let u2 = qmc(rng, dim + 1u);
     let r = sqrt(u1);
     let phi = 2.0 * PI * u2;
     let local = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
     return normalize(basis(n) * local);
 }
 
-fn cone_sample(d: vec3<f32>, radius: f32, rng: ptr<function, Rng>) -> vec3<f32> {
-    let u1 = rng_next(rng);
-    let u2 = rng_next(rng);
+fn cone_sample(d: vec3<f32>, radius: f32, rng: ptr<function, Rng>, dim: u32) -> vec3<f32> {
+    let u1 = qmc(rng, dim);
+    let u2 = qmc(rng, dim + 1u);
     let r = radius * sqrt(u1);
     let phi = 2.0 * PI * u2;
     return normalize(basis(d) * vec3<f32>(r * cos(phi), r * sin(phi), 1.0));
@@ -68,10 +79,10 @@ fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32,
 // throughput weight F·G·(v·h)/((n·v)(n·h)). The weight is zero when the direction leaves below the surface.
 struct Lobe { d: vec3<f32>, w: vec3<f32> }
 
-fn metal_sample(n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, rough: f32, rng: ptr<function, Rng>) -> Lobe {
+fn metal_sample(n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, rough: f32, rng: ptr<function, Rng>, dim: u32) -> Lobe {
     let a = max(rough * rough, 1e-3);
-    let u1 = rng_next(rng);
-    let u2 = rng_next(rng);
+    let u1 = qmc(rng, dim);
+    let u2 = qmc(rng, dim + 1u);
     let ct = sqrt((1.0 - u1) / (1.0 + (a * a - 1.0) * u1));
     let st = sqrt(max(1.0 - ct * ct, 0.0));
     let phi = 2.0 * PI * u2;
@@ -93,12 +104,12 @@ fn metal_sample(n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, rough:
 
 // A key light sample from `p`: direction (xyz) and weight (w). The area light is sampled uniformly over its
 // rectangle; the weight is the normalised radiance · cos at the light / d² (1 at the print's centre, facing it).
-fn key_sample(p: vec3<f32>, rng: ptr<function, Rng>) -> vec4<f32> {
+fn key_sample(p: vec3<f32>, rng: ptr<function, Rng>, dim: u32) -> vec4<f32> {
     if P.light_c.w < 0.5 {
-        return vec4<f32>(cone_sample(P.light_dir.xyz, P.light_dir.w, rng), 1.0);
+        return vec4<f32>(cone_sample(P.light_dir.xyz, P.light_dir.w, rng, dim), 1.0);
     }
-    let a = rng_next(rng) * 2.0 - 1.0;
-    let b = rng_next(rng) * 2.0 - 1.0;
+    let a = qmc(rng, dim) * 2.0 - 1.0;
+    let b = qmc(rng, dim + 1u) * 2.0 - 1.0;
     let y = P.light_c.xyz + P.light_u.xyz * a + P.light_v.xyz * b;
     let dv = y - p;
     let d2 = max(dot(dv, dv), 1e-6);
@@ -529,9 +540,10 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
         }
         let v = -rd;
         let pe = p + ng * 0.004;
+        let base = DIM_BOUNCE0 + DIMS_PER_BOUNCE * b;
         // Key light: one point on the area light (with distance falloff) or in the distant cone; shadow rays reach
         // P.light_n.w mm.
-        let kl = key_sample(pe, rng);
+        let kl = key_sample(pe, rng, base);
         let l = kl.xyz;
         let nl_ = dot(n, l);
         // What the key light adds unless the shadow ray is blocked. That ray is traced last, when the surface is no longer
@@ -566,18 +578,18 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
             let gloss = (P.setting.z & F_GLOSS) != 0u;
             let fv = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
             let ps = select(0.0, 0.1 + 0.5 * fv, gloss);
-            if s.metal > 0.0 && rng_next(rng) < s.metal {
-                let lobe = metal_sample(n, ng, v, s.albedo, s.rough, rng);
+            if s.metal > 0.0 && qmc(rng, base + 2u) < s.metal {
+                let lobe = metal_sample(n, ng, v, s.albedo, s.rough, rng, base + 4u);
                 d = lobe.d;
                 next = thr * lobe.w;
                 reach = select(120.0, 0.0, all(lobe.w == vec3<f32>(0.0)));
-            } else if gloss && rng_next(rng) < ps {
-                let lobe = metal_sample(n, ng, v, vec3<f32>(0.04), s.rough, rng);
+            } else if gloss && qmc(rng, base + 3u) < ps {
+                let lobe = metal_sample(n, ng, v, vec3<f32>(0.04), s.rough, rng, base + 4u);
                 d = lobe.d;
                 next = thr * lobe.w * mix(1.0, s.cavity, 0.5) / ps;
                 reach = select(120.0, 0.0, all(lobe.w == vec3<f32>(0.0)));
             } else {
-                d = cosine_sample(n, rng);
+                d = cosine_sample(n, rng, base + 4u);
                 if dot(d, ng) <= 0.0 { d = reflect(d, ng); }
                 if gloss { next = surf * (1.0 - fv) / (1.0 - ps); }
             }
@@ -595,37 +607,98 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
         hit = h2;
         if b >= 1u {
             let q = clamp(max(thr.x, max(thr.y, thr.z)), 0.05, 1.0);
-            if rng_next(rng) > q { break; }
+            if qmc_next(rng) > q { break; }
             thr /= q;
         }
     }
     return o;
 }
 
+// Adaptive sampling (PERFORMANCE.md item 4): pixels belong to 8 × 8 tiles, and a tile that has accumulated at
+// least `P.adapt.x` samples and whose per-pixel luminance error dropped below `P.adapt.y` (relative to its mean
+// luminance, floored at `P.adapt.z`) stops tracing, while noisy tiles keep going to the full sample count. The
+// per-pixel sample count lives in the albedo buffer's unused fourth component, so the filter and develop passes
+// divide by the right count per pixel. The decision is per tile: the workgroup (8 × 8 = one tile) reduces the
+// per-pixel luminance moments in shared memory. The branch around the reduction is uniform for the workgroup, so
+// every thread reaches the barrier.
+var<workgroup> tile_stat: array<vec3<f32>, 64>;
+
 @compute @workgroup_size(8, 8, 1)
-fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     let w = u32(P.screen.x);
     let hgt = u32(P.screen.y);
     // Row slices: a sample too slow for one frame is traced over several dispatches, each taking every k-th band of
     // 8 rows (one workgroup tall, so workgroups stay compact tiles).
     let row = ((gid.y >> 3u) * max(u32(P.lens.z), 1u) + u32(P.lens.w)) * 8u + (gid.y & 7u);
-    if gid.x >= w || row >= hgt { return; }
+    let inside = gid.x < w && row < hgt;
     let idx = row * w + gid.x;
     // Seed on the output-pixel coordinate, not the buffer index, so the noise realization does not depend on how
     // the image is tiled (still tiles, viewport does not). `idx` still addresses the accumulation buffers.
     let opx = i32(gid.x) + i32(P.out_size.z);
     let opy = i32(row) + i32(P.out_size.w);
     let quick = (P.setting.z & F_QUICK) != 0u;
+    // Adaptive sampling: the pixel's own sample count (the albedo buffer's fourth component), 0 on the first batch.
+    let adaptive = P.adapt.x > 0.0;
+    var n0 = 0u;
+    if adaptive && inside {
+        n0 = u32(albedo_buf[idx].w + 0.5);
+    }
+    // Converged tiles stop here. `P.frame.x` bounds every pixel's count, so before the minimum no tile can stop
+    // and the reduction is skipped; both conditions are uniform, so the barrier is safe.
+    if adaptive && f32(P.frame.x) >= P.adapt.x {
+        var st = vec3<f32>(0.0);
+        if inside {
+            let n = f32(n0);
+            let a = accum[idx];
+            let m1 = luminance(a.xyz) / n;
+            st = vec3<f32>(m1, max(a.w / n - m1 * m1, 0.0), 1.0);
+        }
+        tile_stat[lid] = st;
+        workgroupBarrier();
+        var s1 = 0.0;
+        var s2 = 0.0;
+        var sw = 0.0;
+        var bad = 0.0;
+        for (var i = 0u; i < 64u; i++) {
+            let t = tile_stat[i];
+            s1 += t.x;
+            s2 += t.y;
+            sw += t.z;
+            // A few noisy pixels (silhouette edges, specular highlights) hide in the tile average; they keep the
+            // tile tracing unless at most `P.adapt.w` of them are over tolerance.
+            if t.z > 0.5 && sqrt(t.y / f32(n0)) > P.adapt.y * max(t.x, P.adapt.z) {
+                bad += 1.0;
+            }
+        }
+        // Stop when the standard error of the tile's mean luminance, sqrt(variance / samples), is within tolerance
+        // of the mean itself (with a floor so dark tiles are not waved off).
+        let m = s1 / max(sw, 1.0);
+        let tol = P.adapt.y * max(m, P.adapt.z);
+        if sw > 0.5 && f32(n0) >= P.adapt.x && sqrt(s2 / max(sw, 1.0) / f32(n0)) <= tol && bad <= P.adapt.w {
+            return;
+        }
+    }
+    if !inside { return; }
     var sum = vec3<f32>(0.0);
     var lum2 = 0.0;
     var alb = vec3<f32>(0.0);
     let spp = max(P.frame.y, 1u);
+    let pix = hash_u(hash_u(bitcast<u32>(opx) ^ 0x9e3779b9u) ^ (hash_u(bitcast<u32>(opy) ^ 0x85ebca6bu) * 2654435761u));
+    var rng: Rng;
+    // The low-discrepancy offsets live on the pixel and the app seed, not on the frame, so the sequence runs on
+    // across batches and frames instead of restarting with fresh offsets.
+    rng.q = pix ^ hash_u(P.frame.z ^ 0x9e3779b9u);
+    // The pixel's own place in the sequence: adaptive tiles stop partway, and the prefix they traced stays
+    // equidistributed. Without adaptive sampling every pixel sits at the frame's first sample; on the first batch
+    // the sequence restarts at 0 even when stale counts from a previous render are still in the buffer.
+    let seq = select(P.frame.x, n0, adaptive && P.frame.x != 0u);
     for (var s = 0u; s < spp; s++) {
-        var rng: Rng;
         let frame_hash = hash_u(P.frame.x + s + P.frame.z * 7919u);
-        rng.s = hash_u(hash_u(bitcast<u32>(opx) ^ 0x9e3779b9u) ^ (hash_u(bitcast<u32>(opy) ^ 0x85ebca6bu) * 2654435761u) ^ frame_hash);
+        rng.s = hash_u(pix ^ frame_hash);
+        rng.n = seq + s;
+        rng.d = QMC_POOL;
         var jit = vec2<f32>(0.5);
-        if !quick { jit = vec2<f32>(rng_next(&rng), rng_next(&rng)); }
+        if !quick { jit = vec2<f32>(qmc(&rng, DIM_JIT), qmc(&rng, DIM_JIT + 1u)); }
         let px = f32(gid.x) + jit.x + P.out_size.z;
         let py = f32(row) + jit.y + P.out_size.w;
         var dp = vec2<f32>(px - P.screen.z, py - P.screen.w);
@@ -644,8 +717,8 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var ro = P.cam_pos.xyz;
         if (P.setting.z & F_DOF) != 0u && P.cam_pos.w > 0.0 && !quick {
             let fp = ro + rd * (P.cam_fwd.w / dot(rd, P.cam_fwd.xyz));
-            let u1 = rng_next(&rng);
-            let u2 = rng_next(&rng);
+            let u1 = qmc(&rng, DIM_LENS);
+            let u2 = qmc(&rng, DIM_LENS + 1u);
             let rr = P.cam_pos.w * sqrt(u1);
             let ph = 2.0 * PI * u2;
             ro = ro + P.cam_right.xyz * (rr * cos(ph)) + P.cam_up.xyz * (rr * sin(ph));
@@ -660,9 +733,9 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if P.frame.x == 0u {
         accum[idx] = vec4<f32>(sum, lum2);
-        albedo_buf[idx] = vec4<f32>(alb, 0.0);
+        albedo_buf[idx] = vec4<f32>(alb, f32(spp));
     } else {
         accum[idx] += vec4<f32>(sum, lum2);
-        albedo_buf[idx] += vec4<f32>(alb, 0.0);
+        albedo_buf[idx] += vec4<f32>(alb, f32(spp));
     }
 }

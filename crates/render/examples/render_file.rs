@@ -38,9 +38,16 @@ fn main() {
         }
     }
     let t = std::time::Instant::now();
-    let img =
-        render::still(&device, &queue, &scene, &cam, &render::Light::default(), [size[0], size[1]], render::Still { samples: spp, denoise: true })
-            .expect("render");
+    let img = render::still(
+        &device,
+        &queue,
+        &scene,
+        &cam,
+        &render::Light::default(),
+        [size[0], size[1]],
+        render::Still { samples: spp, denoise: true, adaptive: false },
+    )
+    .expect("render");
     println!("render {:?}", t.elapsed());
     img.save_png(out).expect("save");
 }

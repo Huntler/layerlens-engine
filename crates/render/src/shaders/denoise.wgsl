@@ -12,12 +12,14 @@
 
 fn tw() -> i32 { return i32(P.screen.x); }
 fn th() -> i32 { return i32(P.screen.y); }
-fn total() -> f32 { return f32(max(P.frame.x + P.frame.y, 1u)); }
+// The samples a pixel accumulated (the albedo buffer's fourth component). Adaptive sampling (PERFORMANCE.md item 4)
+// stops tiles at different counts, so every pass divides by the pixel's own count.
+fn npix(i: u32) -> f32 { return max(albedo_buf[i].w, 1.0); }
 fn pidx(x: i32, y: i32) -> u32 { return u32(y * tw() + x); }
 fn backdrop(i: u32) -> bool { return gbuf[i].w >= BIG * 0.5; }
 
 fn demod_at(i: u32) -> vec3<f32> {
-    let n = total();
+    let n = npix(i);
     let mean = accum[i].xyz / n;
     let alb = albedo_buf[i].xyz / n;
     return mean / max(alb, vec3<f32>(0.03));
@@ -29,7 +31,7 @@ fn demodulate(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = i32(gid.y);
     if x >= tw() || y >= th() { return; }
     let i = pidx(x, y);
-    let n = total();
+    let n = npix(i);
     let a = accum[i];
     let mean = a.xyz / n;
     let alb = albedo_buf[i].xyz / n;
@@ -131,7 +133,7 @@ fn atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn final_color(x: i32, y: i32) -> vec3<f32> {
     let i = pidx(clamp(x, 0, tw() - 1), clamp(y, 0, th() - 1));
-    let n = total();
+    let n = npix(i);
     let raw = accum[i].xyz / n;
     if (P.setting.z & F_DENOISE) == 0u { return raw; }
     let alb = max(albedo_buf[i].xyz / n, vec3<f32>(0.03));

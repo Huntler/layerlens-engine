@@ -31,6 +31,7 @@ struct Params {
     light_n: vec4<f32>,   // emitting normal, shadow ray reach (mm)
     imp0: vec4<f32>,      // imperfections (R5): banding, strings, support scars, layer colour
     imp1: vec4<f32>,      // dust, fingerprints, overhang bloom, string count (0 = none)
+    adapt: vec4<f32>,     // adaptive sampling: minimum samples per tile, relative tolerance, luminance floor, max pixels over tolerance
 }
 
 const F_DOF: u32 = 1u;
@@ -54,11 +55,55 @@ fn hash_u(x: u32) -> u32 {
     return (w >> 22u) ^ w;
 }
 
-struct Rng { s: u32 }
+// Low-discrepancy sampling (PERFORMANCE.md item 1): a Kronecker sequence per dimension. Every random event in
+// the path has a fixed dimension (the DIM_ constants in trace.wgsl), so one dimension always plays the same
+// role on every pixel and sample. The value is a random offset per pixel and dimension plus the sample index
+// times a constant, wrapped into [0, 1). The random offsets keep it unbiased. Dimensions 0 to 15 are the R2
+// sequence (generalised golden ratios); dimensions 16 to 31 were added greedily so that the worst-case 2-D
+// discrepancy against all earlier dimensions stays low, no two constants sit close together, and every constant
+// keeps at least 0.15 from 0 and 1 (constants near 0 or 1 pair samples too closely at 2 and 3 samples).
+// One-off search, see PERFORMANCE.md.
+var<private> QMC_A: array<f32, 32> = array<f32, 32>(
+    0.7548776662f, 0.5698402910f, 0.8285787868f, 0.6296793742f,
+    0.3906954637f, 0.7178764344f, 0.9859366557f, 0.3189462379f,
+    0.4963671157f, 0.8876718244f, 0.3655754123f, 0.6020094440f,
+    0.2869872164f, 0.9353139987f, 0.1625827979f, 0.4474278761f,
+    0.4842867280f, 0.6558229488f, 0.2381841757f, 0.7378289110f,
+    0.4681244123f, 0.6739995260f, 0.6984579114f, 0.3404681596f,
+    0.2131571996f, 0.4151744434f, 0.5818510001f, 0.7937404611f,
+    0.8422063302f, 0.5185897734f, 0.1864761741f, 0.6140878976f,
+);
+
+struct Rng {
+    s: u32, // hash state for the independent draws, reseeded per sample
+    q: u32, // per-pixel seed of the low-discrepancy offsets, fixed for a render
+    n: u32, // global sample index
+    d: u32, // next secondary dimension of the pool below, reset per sample
+}
 
 fn rng_next(r: ptr<function, Rng>) -> f32 {
     (*r).s = hash_u((*r).s);
     return f32((*r).s >> 8u) / 16777216.0;
+}
+
+fn qmc(r: ptr<function, Rng>, dim: u32) -> f32 {
+    let o = f32(hash_u((*r).q ^ (dim * 2654435761u + 0x9e3779b9u)) >> 8u) / 16777216.0;
+    return fract(o + f32((*r).n) * QMC_A[dim]);
+}
+
+// Draws without a fixed dimension — the coverage coins in the volume walk, the translucency march and Russian
+// roulette — take the next dimension of a pool, reset per sample, and fall back to the hash after it. Which
+// event lands on which dimension depends on the path taken; that is the price of stratifying them at all.
+const QMC_POOL: u32 = 22u;
+const QMC_POOL_END: u32 = 32u;
+
+fn qmc_next(r: ptr<function, Rng>) -> f32 {
+    if (*r).d < QMC_POOL_END {
+        let v = qmc(r, (*r).d);
+        (*r).d += 1u;
+        return v;
+    }
+    return rng_next(r);
 }
 
 fn hash2f(p: vec2<f32>) -> f32 {

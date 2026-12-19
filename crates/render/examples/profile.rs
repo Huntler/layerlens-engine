@@ -49,13 +49,15 @@ fn main() {
         // Trace + develop + readback, no denoise.
         let raw = |spp: u32| {
             let (ms, img) = timed(|| {
-                render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples: spp, denoise: false }).expect("render")
+                render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples: spp, denoise: false, adaptive: false })
+                    .expect("render")
             });
             (ms, img)
         };
         let den = |spp: u32| {
             let (ms, img) = timed(|| {
-                render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples: spp, denoise: true }).expect("render")
+                render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples: spp, denoise: true, adaptive: false })
+                    .expect("render")
             });
             (ms, img)
         };

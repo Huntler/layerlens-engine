@@ -1,7 +1,7 @@
 // Scene resources and the sparse brick volume: lookups, two-level DDA, sub-voxel wall surfaces.
 
 @group(0) @binding(0) var<storage, read> grid: array<u32>;
-@group(0) @binding(1) var<storage, read> records: array<u32>;   // 16 mask words + 16 prefix offsets per record
+@group(0) @binding(1) var<storage, read> records: array<u32>;   // 16 mask words + 16 prefix offsets + 16 solid-mask words per record
 @group(0) @binding(2) var<storage, read> attrs0: array<u32>;
 @group(0) @binding(3) var<storage, read> attrs1: array<u32>;
 @group(0) @binding(4) var<storage, read> attrs2: array<u32>;
@@ -102,13 +102,24 @@ fn voxel_in(e: u32, ix: i32, iy: i32, iz: i32) -> u32 {
     if (e & BRICK_CORE) != 0u {
         return (e & 15u) | (5u << FEATURE_SHIFT) | (127u << EDGE_SHIFT);
     }
-    let rec = (e - 1u) * 32u;
+    let rec = (e - 1u) * 48u;
     let li = u32(ix & 7) + 8u * u32(iy & 7) + 64u * u32(iz & 7);
     let w = li >> 5u;
     let bit = li & 31u;
     let m = records[rec + w];
     if ((m >> bit) & 1u) == 0u { return EMPTY; }
     return attr_at(records[rec + 16u + w] + countOneBits(m & ((1u << bit) - 1u)));
+}
+
+// Whether the voxel holds plastic (not a shell), for a brick entry already known. Rays that only ask "is this
+// solid?" away from the origin can read this one word instead of the offset and the attribute (PERFORMANCE.md
+// item 3). It says nothing about hidden features or the layer clip; those still apply through `shown` when the
+// attribute is read at a hit.
+fn solid_in(e: u32, ix: i32, iy: i32, iz: i32) -> bool {
+    let rec = (e - 1u) * 48u;
+    let li = u32(ix & 7) + 8u * u32(iy & 7) + 64u * u32(iz & 7);
+    let w = li >> 5u;
+    return ((records[rec + 32u + w] >> (li & 31u)) & 1u) != 0u;
 }
 
 fn is_solid(a: u32) -> bool { return a != EMPTY && (a & SHELL) == 0u; }
@@ -298,7 +309,7 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
         if !skip && lod_ok && t * pix > 8.0 * r {
             let m = mips[bi];
             let cov = f32((m >> 8u) & 255u) / 255.0;
-            if rng_next(rng) < cov {
+            if qmc_next(rng) < cov {
                 res.t = t;
                 res.kind = 1u;
                 res.lod = 1u;
@@ -350,7 +361,17 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
         var nax = 0u;
         if ty < tm { tm = ty; nax = 1u; }
         if tz < tm { tm = tz; nax = 2u; }
-        let a = shown(voxel_in(e, c.x, c.y, c.z), c.z);
+        // Away from the origin, coarse rays (shadows and bounces) only ask whether a voxel is solid: read the
+        // solid mask first and touch the offset and the attribute only at a hit (PERFORMANCE.md item 3). Hidden
+        // features and the layer clip still apply through `shown` when the attribute is read.
+        var a = EMPTY;
+        if coarse && t > 1.5 * r && e != 0u && (e & BRICK_CORE) == 0u {
+            if solid_in(e, c.x, c.y, c.z) {
+                a = shown(voxel_in(e, c.x, c.y, c.z), c.z);
+            }
+        } else {
+            a = shown(voxel_in(e, c.x, c.y, c.z), c.z);
+        }
         if a != EMPTY {
             // Shadow rays: away from their origin, solid voxels are opaque boxes and shells are empty; only near the
             // start does the sub-voxel surface matter (it keeps a surface from shadowing itself).
@@ -407,8 +428,8 @@ const DIFFUSE_RADIUS: f32 = 0.6;
 fn inward_color(p0: vec3<f32>, dir: vec3<f32>, fil0: u32, rng: ptr<function, Rng>) -> vec3<f32> {
     let r = vr();
     let b = basis(dir);
-    let u1 = rng_next(rng);
-    let u2 = rng_next(rng);
+    let u1 = qmc_next(rng);
+    let u2 = qmc_next(rng);
     let rad = DIFFUSE_RADIUS * sqrt(u1);
     let ang = 2.0 * PI * u2;
     let p = p0 + b[0] * (rad * cos(ang)) + b[1] * (rad * sin(ang));
@@ -416,7 +437,7 @@ fn inward_color(p0: vec3<f32>, dir: vec3<f32>, fil0: u32, rng: ptr<function, Rng
     var tr = vec3<f32>(1.0);
     var cur = fil0;
     var s = 0.3 * min(r, layers[0].y);
-    var dist = -s * rng_next(rng);
+    var dist = -s * qmc_next(rng);
     var under = mat_color(fil0);
     let cap = P.size.w;
     var ended = false;

@@ -38,7 +38,32 @@ fn deterministic() {
     let b = voxel::build(&p, Resolution::Standard, &Budget::unlimited(), &(), &Cancel::new()).expect("b");
     assert_eq!(a.attrs, b.attrs);
     assert_eq!(a.masks, b.masks);
+    assert_eq!(a.solid_masks, b.solid_masks);
     assert_eq!(a.brick_grid, b.brick_grid);
+}
+
+/// The solid mask marks exactly the stored voxels without `SHELL`, and never a bit the occupancy mask misses
+/// (PERFORMANCE.md item 3: rays away from the origin trust it over the attributes).
+#[test]
+fn solid_masks_match_the_attributes() {
+    let g = gcode::synth::four_colour_fixture();
+    let p = gcode::read_bytes(g.as_bytes(), &Options::default(), &(), &Cancel::new()).expect("read");
+    let v = voxel::build(&p, Resolution::Standard, &Budget::unlimited(), &(), &Cancel::new()).expect("build");
+    assert_eq!(v.masks.len(), v.solid_masks.len());
+    for (ri, (m, sm)) in v.masks.iter().zip(&v.solid_masks).enumerate() {
+        let mut k = v.offsets[ri] as usize;
+        for (wi, &word) in m.iter().enumerate() {
+            assert_eq!(sm[wi] & !word, 0, "solid bit outside the occupancy mask, record {ri}");
+            let mut w = word;
+            while w != 0 {
+                let bit = w.trailing_zeros();
+                w &= w - 1;
+                let solid = v.attrs[k] & voxel::SHELL == 0;
+                k += 1;
+                assert_eq!(sm[wi] >> bit & 1 == 1, solid, "record {ri}, word {wi}, bit {bit}");
+            }
+        }
+    }
 }
 
 /// A6: on a device with 128 MB bindings the fox at Hero drops to a coarser preset with a message.

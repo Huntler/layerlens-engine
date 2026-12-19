@@ -294,15 +294,17 @@ impl Scene {
         let pipes = Pipelines::new(device);
         let max_binding = device.limits().max_storage_buffer_binding_size;
         let chunk = ((max_binding / 4) as usize).min(v.attrs.len().max(1)).max(1);
-        // Per record: 16 mask words, then 16 prefix offsets (attribute index of the first voxel of each word).
-        let mut records: Vec<u32> = Vec::with_capacity(v.masks.len() * 32);
-        for (m, o) in v.masks.iter().zip(&v.offsets) {
+        // Per record: 16 mask words, 16 prefix offsets (attribute index of the first voxel of each word), then
+        // 16 solid-mask words (plastic only, PERFORMANCE.md item 3).
+        let mut records: Vec<u32> = Vec::with_capacity(v.masks.len() * 48);
+        for ((m, o), sm) in v.masks.iter().zip(&v.offsets).zip(&v.solid_masks) {
             records.extend_from_slice(m);
             let mut acc = *o;
             for w in m {
                 records.push(acc);
                 acc += w.count_ones();
             }
+            records.extend_from_slice(sm);
         }
         let mut buffers =
             vec![buf(device, "ll grid", bytemuck::cast_slice(&v.brick_grid)), buf(device, "ll records", bytemuck::cast_slice(&records))];

@@ -237,6 +237,9 @@ pub struct Volume {
     pub brick_grid: Vec<u32>,
     /// Per record: 512-bit occupancy (bit `x + 8y + 64z`).
     pub masks: Vec<[u32; 16]>,
+    /// Per record: 512-bit mask of the solid (non-`SHELL`) voxels, so rays that only ask "is this plastic?"
+    /// (shadows and bounces away from the origin) never read the offset or the attribute (PERFORMANCE.md item 3).
+    pub solid_masks: Vec<[u32; 16]>,
     /// Per record: offset of its first attribute.
     pub offsets: Vec<u32>,
     /// Attributes of stored voxels (see [`attr`]).
@@ -362,7 +365,8 @@ pub fn build_with(
             let mut vol = build::build_at(paths, res, r, opts, progress, cancel)?;
             let s = &vol.stats;
             let attrs = vol.attrs.len() as u64 * 4;
-            let other = (vol.masks.len() as u64 * 64).max(vol.brick_grid.len() as u64 * 4);
+            // The records buffer (48 words per record) is the largest single binding outside the attributes.
+            let other = (vol.masks.len() as u64 * 192).max(vol.brick_grid.len() as u64 * 4);
             if budget.fits(s.bytes, attrs, other) {
                 vol.requested = resolution;
                 if res != resolution {

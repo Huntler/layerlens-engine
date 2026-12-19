@@ -45,6 +45,7 @@ pub(crate) struct Params {
     light_n: [f32; 4],
     imp0: [f32; 4],
     imp1: [f32; 4],
+    adapt: [f32; 4],
 }
 
 const F_DOF: u32 = 1;
@@ -80,6 +81,8 @@ pub(crate) struct Job {
     pub slices: (u32, u32),
     /// Run the develop pass (skipped while a sample is only partly traced).
     pub develop: bool,
+    /// Adaptive sampling (PERFORMANCE.md item 4): 8 × 8 tiles that converge stop tracing. Needs whole rows.
+    pub adaptive: bool,
 }
 
 fn lin(c: [f32; 3], s: f32) -> [f32; 4] {
@@ -158,6 +161,7 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
     let strength = if opts.imperfections.is_finite() { opts.imperfections.clamp(0.0, 1.0) } else { 0.0 };
     let strength = if view.color_by == ColorBy::Filament { strength } else { 0.0 };
     let imp = m.imperfections.weights().map(|w| w * strength);
+    let adapt = if job.adaptive { adapt_constants() } else { [0.0; 4] };
     let line_relief = if opts.line_relief.is_finite() { opts.line_relief.clamp(0.0, 10.0) } else { 1.0 };
     Params {
         vol0: [info.origin[0], info.origin[1], info.r, info.nozzle],
@@ -192,6 +196,7 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
         light_n: area.map_or([0.0, 0.0, 0.0, SHADOW_REACH], |a| [a.n[0], a.n[1], a.n[2], SHADOW_REACH]),
         imp0: [imp[0], imp[1], imp[2], imp[3]],
         imp1: [imp[4], imp[5], imp[6], if imp[1] > 0.0 { info.wires as f32 } else { 0.0 }],
+        adapt,
     }
 }
 
@@ -679,6 +684,7 @@ impl Viewport {
                 linear_out: false,
                 slices: (1, 0),
                 develop: true,
+                adaptive: false,
             };
             self.seed = self.seed.wrapping_add(1);
             if let Some(t) = self.target.as_mut() {
@@ -723,6 +729,7 @@ impl Viewport {
             linear_out: false,
             slices: (1, 0),
             develop: true,
+            adaptive: false,
         };
         let own_frame = self.budget(interactive).is_some() || self.samples >= self.max_samples;
         let (job, work) = if own_frame && self.slice == 0 && self.samples > 0 && denoise && self.filter_due(self.samples, now) {
@@ -749,8 +756,10 @@ impl Viewport {
             };
             let filter = due && fits;
             // A due filter that doesn't fit runs next frame; develop waits for it so the image never shows a
-            // stale filter result.
-            let job = Job { spp, slices: (slices, self.slice), develop: completes && (!due || filter), refilter: filter, ..base };
+            // stale filter result. Adaptive sampling needs whole rows (the tile check reduces one workgroup =
+            // one tile), so sliced frames trace uniformly.
+            let job =
+                Job { spp, slices: (slices, self.slice), adaptive: slices == 1, develop: completes && (!due || filter), refilter: filter, ..base };
             if completes {
                 self.slice = 0;
                 self.samples = after;
@@ -1036,7 +1045,9 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
                     trace_scale: 1.0,
                     first_sample: done,
                     spp,
-                    max_spp: (spp_total.max(2) * 3).div_ceil(2),
+                    // The develop blend trusts the filter more the fewer samples it saw; the floor of 384 keeps
+                    // short stills almost fully filtered (PERFORMANCE.md item 2) without touching counts ≥ 256.
+                    max_spp: ((spp_total.max(2) * 3).div_ceil(2)).max(384),
                     quick: false,
                     denoise: opts.denoise && last,
                     refilter: true,
@@ -1044,6 +1055,7 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
                     linear_out: linear && last,
                     slices: (1, 0),
                     develop: true,
+                    adaptive: opts.adaptive,
                 };
                 t.run(device, queue, scene, r.light, &job, timer.as_mut().map(|t| (t, Work { spp, slices: 1, px: 0, scene: scene.id() })));
                 device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| Error::Readback(e.to_string()))?;
@@ -1098,7 +1110,7 @@ fn still_metadata(r: &StillRequest<'_>, spp_total: u32) -> Vec<(String, String)>
         (
             "LayerLens".into(),
             format!(
-                "setting={} camera={:.4},{:.4},{:.4},{:.1},{:.1} light={:.1},{:.1} samples={} denoise={}",
+                "setting={} camera={:.4},{:.4},{:.4},{:.1},{:.1} light={:.1},{:.1} samples={} denoise={} adaptive={}",
                 setting.id(),
                 c.yaw,
                 c.pitch,
@@ -1108,7 +1120,8 @@ fn still_metadata(r: &StillRequest<'_>, spp_total: u32) -> Vec<(String, String)>
                 l.azimuth_deg,
                 l.elevation_deg,
                 spp_total,
-                r.opts.denoise
+                r.opts.denoise,
+                r.opts.adaptive
             ),
         ),
     ]
@@ -1119,6 +1132,15 @@ fn _assert_send_sync() {
     fn f<T: Send + Sync>() {}
     f::<Scene>();
     f::<Setting>();
+}
+
+/// Adaptive sampling knobs (PERFORMANCE.md item 4): the minimum samples a tile traces, the relative luminance
+/// tolerance it stops under, the luminance floor that keeps dark tiles honest and how many pixels over tolerance
+/// a tile may hold before it keeps tracing. Environment overrides let a run tune them without a rebuild (as with
+/// `debug_mode`).
+fn adapt_constants() -> [f32; 4] {
+    let env = |key: &str, default: f32| std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+    [env("LAYERLENS_ADAPT_MIN", 16.0), env("LAYERLENS_ADAPT_TOL", 0.03), env("LAYERLENS_ADAPT_FLOOR", 0.03), env("LAYERLENS_ADAPT_BAD", 8.0)]
 }
 
 /// Debug output and measurement gates (`LAYERLENS_DEBUG=normals|albedo|faces|notrans|noimp|noshadow`), for development only.

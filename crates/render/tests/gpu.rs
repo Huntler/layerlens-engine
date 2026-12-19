@@ -79,8 +79,16 @@ fn tone(x: f32) -> f32 {
 fn pipelines_build_and_render() {
     let Some((device, queue)) = device() else { return };
     let (_, _, scene) = scene_for(&synth::cylinder(20.0, 6.0, [128.0, 128.0]), &device, &queue, Setting::studio());
-    let img = render::still(&device, &queue, &scene, &Camera::hero(&scene), &Light::default(), [96, 64], render::Still { samples: 4, denoise: true })
-        .expect("render");
+    let img = render::still(
+        &device,
+        &queue,
+        &scene,
+        &Camera::hero(&scene),
+        &Light::default(),
+        [96, 64],
+        render::Still { samples: 4, denoise: true, adaptive: false },
+    )
+    .expect("render");
     assert_eq!(img.pixels.len(), 96 * 64 * 4);
     let first = &img.pixels[0..3];
     assert!(img.pixels.chunks(4).any(|p| &p[0..3] != first), "image is uniform");
@@ -116,7 +124,8 @@ fn a3_worst(device: &render::wgpu::Device, queue: &render::wgpu::Queue, reflecti
     let cam = Camera { yaw: 0.0, pitch: 1.45, zoom: 1.0, pan: [0.0, 0.0] };
     let light = Light::default();
     let size = [480, 200];
-    let img = render::still(&device, &queue, &scene, &cam, &light, size, render::Still { samples: 96, denoise: true }).expect("render");
+    let img =
+        render::still(&device, &queue, &scene, &cam, &light, size, render::Still { samples: 96, denoise: true, adaptive: false }).expect("render");
     let frame = cam.frame(&scene.bounds(), &scene.setting().def, size, 1.0);
     let under = [0.36, 0.34, 0.31];
     let mut worst = 0.0f32;
@@ -173,7 +182,7 @@ fn rendering_is_deterministic() {
     let Some((device, queue)) = device() else { return };
     let (_, _, scene) = scene_for(&synth::cylinder(16.0, 4.0, [100.0, 100.0]), &device, &queue, Setting::studio());
     let cam = Camera::hero(&scene);
-    let opts = render::Still { samples: 16, denoise: true };
+    let opts = render::Still { samples: 16, denoise: true, adaptive: false };
     let a = render::still(&device, &queue, &scene, &cam, &Light::default(), [128, 96], opts).expect("a");
     let b = render::still(&device, &queue, &scene, &cam, &Light::default(), [128, 96], opts).expect("b");
     assert_eq!(a.pixels, b.pixels);
@@ -204,7 +213,7 @@ fn imperfections_are_deterministic_and_switch_off() {
     let vol = voxel::build(&paths, Resolution::Standard, &render::budget(&device), &(), &gcode::Cancel::new()).expect("voxel");
     assert!(!vol.wires.is_empty(), "the hop between the towers is a string candidate");
     let cam = Camera::hero(&scene);
-    let opts = render::Still { samples: 16, denoise: true };
+    let opts = render::Still { samples: 16, denoise: true, adaptive: false };
     let size = [160, 120];
     let a = render::still(&device, &queue, &scene, &cam, &Light::default(), size, opts).expect("a");
     let b = render::still(&device, &queue, &scene, &cam, &Light::default(), size, opts).expect("b");
@@ -215,7 +224,7 @@ fn imperfections_are_deterministic_and_switch_off() {
     assert_ne!(a.pixels, c.pixels);
 }
 
-/// A8: at 1 spp the denoised image is closer to a converged reference than the raw one; at 256 spp the
+/// A8: at 1 spp the denoised image is closer to a converged reference than the raw one; at 16, 64 and 256 spp the
 /// denoiser adds no visible bias.
 #[test]
 fn denoiser_helps_and_is_unbiased() {
@@ -224,16 +233,57 @@ fn denoiser_helps_and_is_unbiased() {
     let cam = Camera::hero(&scene);
     let l = Light::default();
     let size = [160, 120];
-    let reference = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 1024, denoise: false }).expect("ref");
-    let raw1 = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 1, denoise: false }).expect("raw");
-    let den1 = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 1, denoise: true }).expect("den");
+    let reference =
+        render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 1024, denoise: false, adaptive: false }).expect("ref");
+    let raw1 = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 1, denoise: false, adaptive: false }).expect("raw");
+    let den1 = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 1, denoise: true, adaptive: false }).expect("den");
     let (e_raw, e_den) = (mean_de(&raw1, &reference), mean_de(&den1, &reference));
     assert!(e_den < e_raw, "denoised ΔE {e_den:.2} vs raw {e_raw:.2}");
-    let raw256 = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 256, denoise: false }).expect("raw256");
-    let den256 = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 256, denoise: true }).expect("den256");
+    let raw256 =
+        render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 256, denoise: false, adaptive: false }).expect("raw256");
+    let den256 =
+        render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 256, denoise: true, adaptive: false }).expect("den256");
     // Bias is a systematic shift: compare 4 × 4 averages so the raw image's remaining noise doesn't count as bias.
     let bias = mean_de(&downsample(&den256, 4), &downsample(&raw256, 4));
     assert!(bias < 0.5, "bias ΔE {bias:.3}");
+    // The same at low sample counts, where the filter carries more of the image (PERFORMANCE.md items 1 and 2).
+    // Larger blocks average out the raw noise that is still there at 16 and 64 samples.
+    for (spp, block) in [(16u32, 8u32), (64, 4)] {
+        let raw =
+            render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: spp, denoise: false, adaptive: false }).expect("raw");
+        let den =
+            render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: spp, denoise: true, adaptive: false }).expect("den");
+        let bias = mean_de(&downsample(&den, block), &downsample(&raw, block));
+        assert!(bias < 0.75, "bias at {spp} spp ΔE {bias:.3}");
+    }
+}
+
+/// Adaptive sampling (PERFORMANCE.md item 4): converged tiles stop tracing. The result is deterministic (A7),
+/// differs from the uniform render at the same sample count (some tile did stop), and the denoised image stays
+/// within the A8 bias limit of the raw image at 32 and 64 samples, where tiles stop at different counts.
+#[test]
+fn adaptive_sampling_stops_tiles_and_stays_unbiased() {
+    let Some((device, queue)) = device() else { return };
+    let (_, _, scene) = scene_for(&synth::cylinder(16.0, 6.0, [100.0, 100.0]), &device, &queue, Setting::studio());
+    let cam = Camera::hero(&scene);
+    let l = Light::default();
+    let size = [160, 120];
+    let opts = render::Still { samples: 48, denoise: true, adaptive: true };
+    let a = render::still(&device, &queue, &scene, &cam, &l, size, opts).expect("a");
+    let b = render::still(&device, &queue, &scene, &cam, &l, size, opts).expect("b");
+    assert_eq!(a.pixels, b.pixels, "adaptive renders are not deterministic");
+    // At 48 samples background tiles converge well before the limit, so the image must differ from the uniform one.
+    let uniform =
+        render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 48, denoise: true, adaptive: false }).expect("uniform");
+    assert_ne!(a.pixels, uniform.pixels, "no tile stopped: adaptive sampling did nothing");
+    // Bias against the raw image at the same sample counts, as A8 does (16 samples cannot stop a tile: the minimum).
+    for (spp, block) in [(32u32, 8u32), (64, 4)] {
+        let raw =
+            render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: spp, denoise: false, adaptive: true }).expect("raw");
+        let den = render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: spp, denoise: true, adaptive: true }).expect("den");
+        let bias = mean_de(&downsample(&den, block), &downsample(&raw, block));
+        assert!(bias < 0.75, "adaptive bias at {spp} spp ΔE {bias:.3}");
+    }
 }
 
 /// Stills report progress up to 1 and stop with `Cancelled` when the token is set.
@@ -251,7 +301,7 @@ fn still_progress_and_cancel() {
         &cam,
         &Light::default(),
         [64, 48],
-        render::Still { samples: 48, denoise: true },
+        render::Still { samples: 48, denoise: true, adaptive: false },
         &progress,
         &gcode::Cancel::new(),
     );
@@ -267,7 +317,7 @@ fn still_progress_and_cancel() {
         &cam,
         &Light::default(),
         [64, 48],
-        render::Still { samples: 48, denoise: true },
+        render::Still { samples: 48, denoise: true, adaptive: false },
         &(),
         &cancel,
     );
@@ -327,7 +377,8 @@ fn custom_scene_renders() {
     assert!(scene.setting_error().is_none());
     let level = Camera { yaw: 0.0, pitch: 0.02, zoom: 1.0, pan: [0.0, 0.0] };
     let out =
-        render::still(&device, &queue, &scene, &level, &Light::default(), [96, 64], render::Still { samples: 8, denoise: false }).expect("render");
+        render::still(&device, &queue, &scene, &level, &Light::default(), [96, 64], render::Still { samples: 8, denoise: false, adaptive: false })
+            .expect("render");
     // Looking level, the top of the image is the scene's blue background.
     let p = &out.pixels[0..3];
     assert!(p[2] > p[0], "{p:?}");
@@ -352,8 +403,16 @@ fn broken_scene_is_reported() {
     assert!(msg.contains("undefined_thing") && msg.contains("scene.wgsl:3"), "{msg}");
     let (_, _, scene) = scene_for(&synth::cylinder(16.0, 4.0, [100.0, 100.0]), &device, &queue, Setting::new(def));
     assert!(scene.setting_error().is_some());
-    render::still(&device, &queue, &scene, &Camera::hero(&scene), &Light::default(), [32, 32], render::Still { samples: 2, denoise: false })
-        .expect("fallback renders");
+    render::still(
+        &device,
+        &queue,
+        &scene,
+        &Camera::hero(&scene),
+        &Light::default(),
+        [32, 32],
+        render::Still { samples: 2, denoise: false, adaptive: false },
+    )
+    .expect("fallback renders");
 }
 
 #[cfg(feature = "looks")]
@@ -365,7 +424,7 @@ fn looks_develop_linear_stills() {
     let (_, _, scene) = scene_for(&synth::cylinder(16.0, 4.0, [100.0, 100.0]), &device, &queue, Setting::studio());
     let cam = Camera::hero(&scene);
     let l = Light::default();
-    let opts = render::Still { samples: 8, denoise: true };
+    let opts = render::Still { samples: 8, denoise: true, adaptive: false };
     let size = [1100, 72];
     let run =
         |d: &render::Develop| render::still_developed(&device, &queue, &scene, &cam, &l, size, opts, d, &(), &gcode::Cancel::new()).expect("render");
@@ -401,7 +460,7 @@ fn wide_still_fits_small_bindings() {
     let progress = |_: &str, _: f32| {
         reports.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     };
-    let opts = render::Still { samples: 16, denoise: true };
+    let opts = render::Still { samples: 16, denoise: true, adaptive: false };
     let (camera, light, cancel) = (Camera::hero(&scene), Light::default(), gcode::Cancel::new());
     render::still_with_progress(&device, &queue, &scene, &camera, &light, [4096, 1024], opts, &progress, &cancel).expect("render");
     assert_eq!(reports.into_inner(), 5, "the start and four batches of 4 samples");

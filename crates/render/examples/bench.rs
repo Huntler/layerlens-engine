@@ -1,4 +1,4 @@
-//! Fixed benchmark scenes from both apps: `bench [name filter] [--runs N] [--spp N] [--save DIR] [--compare DIR]`.
+//! Fixed benchmark scenes from both apps: `bench [name filter] [--runs N] [--spp N] [--adaptive] [--save DIR] [--compare DIR]`.
 //!
 //! Times a 1440² still and quick preview frames for each scene and prints the medians. `--save` keeps the stills as
 //! reference images, `--compare` reports how far they are from saved ones. Run it on an idle GPU.
@@ -72,11 +72,12 @@ fn main() {
     let number = |flag: &str, default: u32| value(flag).map_or(default, |v| v.parse().expect("a number"));
     let filter = args.first().filter(|a| !a.starts_with("--")).map_or("", String::as_str);
     let (runs, spp) = (number("--runs", 5).max(1), number("--spp", 64));
+    let adaptive = args.iter().any(|a| a == "--adaptive");
     let (save, compare) = (value("--save").map(PathBuf::from), value("--compare").map(PathBuf::from));
 
     let (device, queue) = render::headless_device().expect("gpu");
     let info = device.adapter_info();
-    println!("{} ({:?}), {SIDE}x{SIDE}, {spp} samples, median of {runs}", info.name, info.backend);
+    println!("{} ({:?}), {SIDE}x{SIDE}, {spp} samples{}, median of {runs}", info.name, info.backend, if adaptive { ", adaptive" } else { "" });
     let close = render::Camera { yaw: 0.3, pitch: 0.8, zoom: 2.5, pan: [0.0, 0.0] };
     type Case<'a> = (&'a str, &'a dyn Fn() -> Print, Option<render::Camera>);
     let cases: [Case; 5] = [
@@ -92,8 +93,9 @@ fn main() {
         let hero = render::Camera::hero_for(&setting.def);
         let scene = render::Scene::new(&device, &queue, &volume, &filaments, setting);
         let (camera, light) = (camera.unwrap_or(hero), render::Light::default());
-        let still =
-            |samples| render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples, denoise: true }).expect("render");
+        let still = |samples| {
+            render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples, denoise: true, adaptive }).expect("render")
+        };
         // The first picture compiles the shaders and wakes the GPU up.
         still(16);
         let mut image = None;

@@ -1,7 +1,9 @@
 //! Denoiser quality: renders a scene denoised at several sample counts and compares each to a converged
 //! reference (high-spp, undenoised). Reports mean/max ΔE2000 and the fraction of pixels within a small tolerance.
 //!
-//! `denoise_quality [name] [--ref N] [--spp 1,8,32,64]`. Lower mean ΔE = better denoiser.
+//! `denoise_quality [name] [--ref N] [--spp 1,8,32,64] [--adaptive] [--save DIR]`. Lower mean ΔE = better denoiser.
+//! `--adaptive` applies adaptive sampling (PERFORMANCE.md item 4) to the measured stills; the reference stays
+//! uniform. `--save` keeps every rendered image (reference and measured) as PNGs for inspection.
 use std::time::Instant;
 
 use layerlens_gcode as gcode;
@@ -16,6 +18,8 @@ fn main() {
     let value = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1));
     let ref_spp: u32 = value("--ref").map_or(256, |v| v.parse().expect("num"));
     let spps: Vec<u32> = value("--spp").map_or("1,4,16,64".to_string(), |v| v.to_string()).split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let adaptive = args.iter().any(|a| a == "--adaptive");
+    let save = value("--save").map(std::path::PathBuf::from);
     let name = args.first().filter(|a| !a.starts_with("--")).map_or("benchy", String::as_str);
 
     let (device, queue) = render::headless_device().expect("gpu");
@@ -35,16 +39,26 @@ fn main() {
 
     let still = |spp: u32, denoise: bool| {
         let t = Instant::now();
-        let img = render::still(&device, &queue, &scene, &cam, &light, [SIDE; 2], render::Still { samples: spp, denoise }).expect("render");
+        // The reference stays uniform; adaptive sampling applies to the measured stills only.
+        let img =
+            render::still(&device, &queue, &scene, &cam, &light, [SIDE; 2], render::Still { samples: spp, denoise, adaptive: adaptive && denoise })
+                .expect("render");
         (t.elapsed().as_secs_f64() * 1000.0, img)
     };
 
     let (_, reference) = still(ref_spp, false);
+    if let Some(dir) = &save {
+        std::fs::create_dir_all(dir).expect("folder");
+        reference.save_png(dir.join(format!("{name}-ref{ref_spp}.png"))).expect("save");
+    }
     let lab = |p: &[u8]| optics::linear_to_lab(optics::srgb8_to_linear([p[0], p[1], p[2]]));
     println!("{name} {SIDE}x{SIDE}, reference {ref_spp} spp undenoised");
 
     for spp in spps {
         let (ms, img) = still(spp, true);
+        if let Some(dir) = &save {
+            img.save_png(dir.join(format!("{name}-{spp}spp{}.png", if adaptive { "-adaptive" } else { "" }))).expect("save");
+        }
         let mut sum = 0.0f64;
         let mut max = 0.0f32;
         let mut within = 0u32;
