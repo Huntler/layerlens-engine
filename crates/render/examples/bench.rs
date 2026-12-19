@@ -80,8 +80,14 @@ fn main() {
     println!("{} ({:?}), {SIDE}x{SIDE}, {spp} samples{}, median of {runs}", info.name, info.backend, if adaptive { ", adaptive" } else { "" });
     let close = render::Camera { yaw: 0.3, pitch: 0.8, zoom: 2.5, pan: [0.0, 0.0] };
     type Case<'a> = (&'a str, &'a dyn Fn() -> Print, Option<render::Camera>);
-    let cases: [Case; 5] = [
+    let cam = |yaw, pitch, zoom| Some(render::Camera { yaw, pitch, zoom, pan: [0.0, 0.0] });
+    let cases: [Case; 10] = [
         ("layerlens-benchy", &|| sliced("benchy-medium.gcode.3mf"), None),
+        ("layerlens-benchy-wall", &|| sliced("benchy-medium.gcode.3mf"), cam(0.3, 0.15, 9.0)),
+        ("layerlens-benchy-top", &|| sliced("benchy-medium.gcode.3mf"), cam(0.3, 1.2, 6.0)),
+        ("layerlens-cube", &|| sliced("cube-simple.gcode.3mf"), None),
+        ("layerlens-cube-grazing", &|| sliced("cube-simple.gcode.3mf"), cam(0.6, 0.12, 5.0)),
+        ("layerlens-cube-corner", &|| sliced("cube-simple.gcode.3mf"), cam(0.785, 0.5, 5.0)),
         ("layerlens-fox", &|| sliced("multi-color-big.gcode.3mf"), None),
         ("layerlens-fox-close", &|| sliced("multi-color-big.gcode.3mf"), Some(render::Camera { zoom: 5.0, ..close })),
         ("reliefmark-default", &bookmark, None),
