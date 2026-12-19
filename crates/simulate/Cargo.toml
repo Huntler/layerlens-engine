@@ -1,0 +1,22 @@
+[package]
+name = "layerlens-simulate"
+description = "Simulates how the printer really lays down the G-code and outputs beads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+layerlens-toolpath.workspace = true
+layerlens-beads.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+layerlens-gcode.workspace = true
+
+[lints]
+workspace = true

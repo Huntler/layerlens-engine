@@ -57,12 +57,13 @@ fn layer_beads(index: usize, layer: &Layer) -> Vec<Bead> {
             gloss: GLOSS,
         })
         .collect();
-    joints(&mut beads);
+    join(&mut beads);
     beads
 }
 
-/// Half the signed turn angle at every shared end: the end of one segment and the start of the next.
-fn joints(beads: &mut [Bead]) {
+/// Sets the joints of one layer's beads: half the signed turn angle at every shared end, the end of one bead and the
+/// start of the next.
+pub fn join(beads: &mut [Bead]) {
     for i in 0..beads.len().saturating_sub(1) {
         let (cur, next) = (&beads[i], &beads[i + 1]);
         if cur.filament != next.filament || cur.feature != next.feature {

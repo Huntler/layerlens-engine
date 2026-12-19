@@ -12,8 +12,10 @@ mod nominal;
 mod shape;
 mod trace;
 
+use rayon::prelude::*;
+
 pub use bvh::{BuildOptions, Bvh, GpuNode, Group, assemble, build, build_group};
-pub use nominal::nominal;
+pub use nominal::{join, nominal};
 pub use shape::{bead_hit, bead_normal, bead_sdf};
 pub use trace::{BeadHit, Cost, trace, trace_counted};
 
@@ -76,6 +78,28 @@ impl BeadPrint {
             return &[];
         }
         &self.beads[from..to]
+    }
+
+    /// Turns every bead about the vertical axis through `center` (x, y) by `angle_rad` radians, positive =
+    /// counter-clockwise seen from above, the way [`Toolpaths::rotate_z`](layerlens_toolpath::Toolpaths::rotate_z)
+    /// turns the toolpath. z, widths, heights, joints and every other field stay as they are: a turn about the
+    /// vertical axis changes none of them. An angle that is not finite or a whole number of turns changes nothing.
+    pub fn rotate_z(&mut self, center: [f32; 2], angle_rad: f32) {
+        if !angle_rad.is_finite() || angle_rad.rem_euclid(std::f32::consts::TAU) == 0.0 {
+            return;
+        }
+        let [cx, cy] = center;
+        let (s, c) = angle_rad.sin_cos();
+        let rot = |p: [f32; 2]| {
+            let (x, y) = (p[0] - cx, p[1] - cy);
+            [cx + c * x - s * y, cy + s * x + c * y]
+        };
+        self.beads.par_iter_mut().for_each(|bead| {
+            let a = rot([bead.a[0], bead.a[1]]);
+            let b = rot([bead.b[0], bead.b[1]]);
+            bead.a = [a[0], a[1], bead.a[2]];
+            bead.b = [b[0], b[1], bead.b[2]];
+        });
     }
 }
 
@@ -170,6 +194,8 @@ fn dejoint(code: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use layerlens_gcode::{Cancel, Options, read_bytes, synth};
+    use layerlens_toolpath::Toolpaths;
 
     /// `a` and `b` within `tol` of each other.
     fn close(a: f32, b: f32, tol: f32) -> bool {
@@ -232,5 +258,57 @@ mod tests {
         assert!(close(back.joint[1], -JOINT_RANGE, 0.01), "joint lo: {}", back.joint[1]);
         assert_eq!(GpuBead::pack(&Bead { flags: 255, ..exact }).unpack().flags, 63);
         assert_eq!(GpuBead::pack(&Bead { filament: 250, ..exact }).unpack().filament, 250 & 15);
+    }
+
+    /// A small cylinder as toolpaths and as its plain beads.
+    fn cylinder() -> (Toolpaths, BeadPrint) {
+        let g = synth::cylinder(20.0, 4.0, [100.0, 100.0]);
+        let opts = Options { motion_log: true, ..Default::default() };
+        let paths = read_bytes(g.as_bytes(), &opts, &(), &Cancel::new()).expect("parses");
+        (paths.clone(), nominal(&paths))
+    }
+
+    /// Turning the beads is turning the toolpath: the same answer as `Toolpaths::rotate_z`, bead for bead.
+    #[test]
+    fn rotate_z_matches_the_rotated_toolpath() {
+        let (paths, _plain) = cylinder();
+        let [cx, cy, _] = paths.model_bounds.center();
+        for angle in [0.0, 0.7, std::f32::consts::FRAC_PI_2, -2.5] {
+            let want = nominal(&paths.rotated_z(angle));
+            let mut got = nominal(&paths);
+            got.rotate_z([cx, cy], angle);
+            assert_eq!(got.beads.len(), want.beads.len());
+            for (i, (g, w)) in got.beads.iter().zip(&want.beads).enumerate() {
+                for k in 0..3 {
+                    assert!(close(g.a[k], w.a[k], 1e-3), "bead {i} a[{k}]: {} vs {}", g.a[k], w.a[k]);
+                    assert!(close(g.b[k], w.b[k], 1e-3), "bead {i} b[{k}]: {} vs {}", g.b[k], w.b[k]);
+                }
+                for k in 0..2 {
+                    assert!(close(g.joint[k], w.joint[k], 1e-3), "bead {i} joint[{k}]: {} vs {}", g.joint[k], w.joint[k]);
+                    assert_eq!(g.width, w.width, "bead {i} width");
+                    assert_eq!(g.height, w.height, "bead {i} height");
+                }
+                assert_eq!((g.layer, g.filament, g.feature, g.flags, g.gloss), (w.layer, w.filament, w.feature, w.flags, w.gloss));
+            }
+        }
+        // Nothing else moves: the layer table stays as it is.
+        let plain = nominal(&paths);
+        let mut spun = nominal(&paths);
+        spun.rotate_z([cx, cy], 1.0);
+        assert_eq!(spun.layer_starts, plain.layer_starts);
+        assert_eq!(spun.layers, plain.layers);
+        assert_eq!(spun.layer_time, plain.layer_time);
+    }
+
+    /// An angle of zero, a whole number of turns or not a number leaves the beads untouched.
+    #[test]
+    fn rotate_z_keeps_the_beads_for_no_angle() {
+        let (paths, plain) = cylinder();
+        let [cx, cy, _] = paths.model_bounds.center();
+        for angle in [0.0, f32::NAN, f32::INFINITY, -f32::INFINITY] {
+            let mut got = nominal(&paths);
+            got.rotate_z([cx, cy], angle);
+            assert_eq!(got.beads, plain.beads, "angle {angle}");
+        }
     }
 }

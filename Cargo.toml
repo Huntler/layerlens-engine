@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optics", "crates/voxel", "crates/beads", "crates/render", "crates/egui"]
+members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optics", "crates/voxel", "crates/beads", "crates/simulate", "crates/render", "crates/egui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,7 +15,8 @@ layerlens-heightgrid = { path = "crates/heightgrid", version = "0.1.0" }
 layerlens-voxel = { path = "crates/voxel", version = "0.1.0" }
 layerlens-optics = { path = "crates/optics", version = "0.1.0" }
 layerlens-beads = { path = "crates/beads", version = "0.1.0" }
-layerlens-render = { path = "crates/render", version = "0.1.0" }
+layerlens-simulate = { path = "crates/simulate", version = "0.1.0" }
+layerlens-render = { path = "crates/render", version = "0.1.0", default-features = false }
 layerlens-egui = { path = "crates/egui", version = "0.1.0" }
 egui = "0.37"
 egui-wgpu = "0.37"
@@ -23,6 +24,7 @@ wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 rayon = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+serde_json = "1"
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
