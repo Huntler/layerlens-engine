@@ -1,0 +1,236 @@
+//! # layerlens-beads
+//!
+//! Print beads: short swept pieces of extruded plastic, each with its own position, width, height and material.
+//! [`nominal`] turns [`Toolpaths`] into one bead per extruded segment, [`GpuBead`] is the 40-byte GPU layout of a
+//! bead, and [`bead_sdf`], [`bead_normal`] and [`bead_hit`] are the exact shape maths that the WGSL port copies.
+//!
+//! [`build`] puts them into a [`Bvh`] and [`trace`] is the reference ray tracer over it. Pure CPU: no wgpu.
+#![deny(missing_docs)]
+
+mod bvh;
+mod nominal;
+mod shape;
+mod trace;
+
+pub use bvh::{BuildOptions, Bvh, GpuNode, Group, assemble, build, build_group};
+pub use nominal::nominal;
+pub use shape::{bead_hit, bead_normal, bead_sdf};
+pub use trace::{BeadHit, Cost, trace, trace_counted};
+
+/// The bead starts at a seam point.
+pub const SEAM: u8 = 1;
+/// A string: plastic in the air where no plastic is meant to flow.
+pub const STRING: u8 = 2;
+/// The bead belongs to layer 0, on the plate.
+pub const FIRST: u8 = 4;
+
+/// One extruded piece of plastic: a straight sweep from `a` to `b` whose width, height and centre line can differ
+/// at the two ends. `a` and `b` carry the middle of the bead's height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bead {
+    /// Start of the centre line (z = middle of the bead's height), mm.
+    pub a: [f32; 3],
+    /// End of the centre line, mm.
+    pub b: [f32; 3],
+    /// Width at `a` and at `b`, mm.
+    pub width: [f32; 2],
+    /// Height at `a` and at `b`, mm.
+    pub height: [f32; 2],
+    /// Turn of the path at `a` and at `b`, radians: half the signed angle between this bead's XY direction and its
+    /// neighbour's (0 = none).
+    pub joint: [f32; 2],
+    /// Layer index, 0 at the bottom.
+    pub layer: u16,
+    /// Filament (tool) index, 0…15.
+    pub filament: u8,
+    /// [`Feature`](layerlens_toolpath::Feature) as u8, 0…11.
+    pub feature: u8,
+    /// Flags, low 6 bits: [`SEAM`], [`STRING`], [`FIRST`]; the rest reserved.
+    pub flags: u8,
+    /// Surface gloss, 128 = neutral.
+    pub gloss: u8,
+}
+
+/// All beads of a print, grouped by layer.
+#[derive(Clone, Debug, Default)]
+pub struct BeadPrint {
+    /// All beads, sorted by layer (and within a layer in print order).
+    pub beads: Vec<Bead>,
+    /// `layers.len() + 1` bead indices: the beads of layer `i` are `beads[layer_starts[i]..layer_starts[i + 1]]`.
+    pub layer_starts: Vec<u32>,
+    /// Per layer: `[z_top, height]`, mm.
+    pub layers: Vec<[f32; 2]>,
+    /// Per layer: estimated print time in seconds.
+    pub layer_time: Vec<f32>,
+}
+
+impl BeadPrint {
+    /// The beads of layer `i`, empty when the index is out of range.
+    pub fn layer(&self, i: usize) -> &[Bead] {
+        if self.layer_starts.len() < 2 || i + 1 >= self.layer_starts.len() {
+            return &[];
+        }
+        let from = self.layer_starts[i] as usize;
+        let to = self.layer_starts[i + 1] as usize;
+        if from > to || to > self.beads.len() {
+            return &[];
+        }
+        &self.beads[from..to]
+    }
+}
+
+/// A [`Bead`] in 40 bytes, laid out the way the GPU shader reads it. See [`GpuBead::pack`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuBead([u32; 10]);
+
+/// Quantisation step of the width and height: 1/8192 mm.
+const MM8192: f32 = 8192.0;
+/// Quantised joint angle that means "no turn".
+const JOINT_ZERO: f32 = 511.0;
+/// Joint angle range in radians, ± 60°.
+const JOINT_RANGE: f32 = std::f32::consts::FRAC_PI_3;
+/// Quantised joint angle that means "no turn", as an integer.
+const JOINT_MID: u32 = 511;
+
+impl GpuBead {
+    /// Packs a bead, rounding and clamping what does not fit: widths and heights to 1/8192 mm steps up to 8 mm,
+    /// joint angles to 10 bits over ± 60° (511 = 0 exactly), flags to 6 bits, layers to 16 bits.
+    pub fn pack(bead: &Bead) -> Self {
+        let mut w = [0u32; 10];
+        for i in 0..3 {
+            w[i] = bead.a[i].to_bits();
+            w[3 + i] = bead.b[i].to_bits();
+        }
+        w[6] = quant(bead.width[0]) as u32 | (quant(bead.width[1]) as u32) << 16;
+        w[7] = quant(bead.height[0]) as u32 | (quant(bead.height[1]) as u32) << 16;
+        let layer = bead.layer as u32;
+        w[8] = u32::from(bead.filament & 15)
+            | u32::from(bead.feature & 15) << 4
+            | u32::from(bead.flags & 63) << 8
+            | u32::from(bead.gloss) << 14
+            | (layer & 0x3FF) << 22;
+        w[9] = joint_code(bead.joint[0]) | joint_code(bead.joint[1]) << 10 | (layer >> 10 & 0x3F) << 20;
+        Self(w)
+    }
+
+    /// Unpacks. Widths, heights and joint angles are what the quantisation left of the original.
+    pub fn unpack(&self) -> Bead {
+        let mut w = [0f32; 3];
+        let mut b = [0f32; 3];
+        for i in 0..3 {
+            w[i] = f32::from_bits(self.0[i]);
+            b[i] = f32::from_bits(self.0[3 + i]);
+        }
+        let layer = (self.0[8] >> 22 | (self.0[9] >> 20 & 0x3F) << 10) as u16;
+        Bead {
+            a: w,
+            b,
+            width: [dequant(self.0[6]), dequant(self.0[6] >> 16)],
+            height: [dequant(self.0[7]), dequant(self.0[7] >> 16)],
+            joint: [dejoint(self.0[9]), dejoint(self.0[9] >> 10)],
+            layer,
+            filament: (self.0[8] & 15) as u8,
+            feature: (self.0[8] >> 4 & 15) as u8,
+            flags: (self.0[8] >> 8 & 63) as u8,
+            gloss: (self.0[8] >> 14 & 0xFF) as u8,
+        }
+    }
+}
+
+/// Millimetres to the 1/8192 mm step, clamped to what `u16` holds.
+fn quant(mm: f32) -> u16 {
+    if !mm.is_finite() {
+        return 0;
+    }
+    (mm * MM8192).round().clamp(0.0, u16::MAX as f32) as u16
+}
+
+/// The 1/8192 mm step back to millimetres.
+fn dequant(step: u32) -> f32 {
+    (step & 0xFFFF) as f32 / MM8192
+}
+
+/// Joint angle in radians to a 10-bit code: ± 60° maps to 0…1022, 511 = 0.
+fn joint_code(rad: f32) -> u32 {
+    if !rad.is_finite() {
+        return JOINT_MID;
+    }
+    let k = JOINT_ZERO / JOINT_RANGE;
+    ((rad * k).round() + JOINT_ZERO).clamp(0.0, 1022.0) as u32
+}
+
+/// A 10-bit joint code back to radians.
+fn dejoint(code: u32) -> f32 {
+    let k = JOINT_ZERO / JOINT_RANGE;
+    let v = code & 0x3FF;
+    (v as f32 - JOINT_ZERO) / k
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `a` and `b` within `tol` of each other.
+    fn close(a: f32, b: f32, tol: f32) -> bool {
+        (a - b).abs() <= tol
+    }
+
+    #[test]
+    fn pack_unpack_round_trip() {
+        // Exact values: multiples of 1/8192 mm and f32 positions that pack to their own bits.
+        let exact = Bead {
+            a: [1.0, -2.5, 0.375],
+            b: [4.25, 3.0, -16.0],
+            width: [0.25, 0.5],
+            height: [0.21875, 0.3125],
+            joint: [0.0, 0.0],
+            layer: 700,
+            filament: 9,
+            feature: 5,
+            flags: SEAM | FIRST,
+            gloss: 128,
+        };
+        assert_eq!(GpuBead::pack(&exact).unpack(), exact);
+
+        // Everything else has to survive the quantisation within half a step.
+        let messy = Bead {
+            a: [0.123, 45.678, -1.5],
+            b: [-7.9, 0.001, 0.2],
+            width: [0.42, 0.431],
+            height: [0.2, 0.205],
+            joint: [0.35, -0.9],
+            layer: u16::MAX,
+            filament: 15,
+            feature: 11,
+            flags: SEAM | STRING | FIRST,
+            gloss: 255,
+        };
+        let back = GpuBead::pack(&messy).unpack();
+        assert_eq!(&back.a, &messy.a);
+        assert_eq!(&back.b, &messy.b);
+        assert_eq!(back.layer, u16::MAX);
+        assert_eq!(back.filament, 15);
+        assert_eq!(back.feature, 11);
+        assert_eq!(back.flags, SEAM | STRING | FIRST);
+        assert_eq!(back.gloss, 255);
+        for i in 0..2 {
+            assert!(close(back.width[i], messy.width[i], 1e-4), "width {i}: {}", back.width[i]);
+            assert!(close(back.height[i], messy.height[i], 1e-4), "height {i}: {}", back.height[i]);
+            // Half of one 10-bit step over ± 60°.
+            assert!(close(back.joint[i], messy.joint[i], 0.004), "joint {i}: {}", back.joint[i]);
+        }
+
+        // Out of range values clamp instead of wrapping.
+        let wild = Bead { width: [100.0, -3.0], height: [f32::NAN, 9.0], joint: [10.0, -10.0], ..exact };
+        let back = GpuBead::pack(&wild).unpack();
+        assert!(close(back.width[0], 8.0, 1e-3), "wide: {}", back.width[0]);
+        assert_eq!(back.width[1], 0.0);
+        assert_eq!(back.height[0], 0.0);
+        assert!(close(back.height[1], 8.0, 1e-3), "tall: {}", back.height[1]);
+        assert!(close(back.joint[0], JOINT_RANGE, 0.01), "joint hi: {}", back.joint[0]);
+        assert!(close(back.joint[1], -JOINT_RANGE, 0.01), "joint lo: {}", back.joint[1]);
+        assert_eq!(GpuBead::pack(&Bead { flags: 255, ..exact }).unpack().flags, 63);
+        assert_eq!(GpuBead::pack(&Bead { filament: 250, ..exact }).unpack().filament, 250 & 15);
+    }
+}

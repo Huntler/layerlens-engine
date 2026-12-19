@@ -663,6 +663,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "layerlens-beads"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "layerlens-gcode",
+ "layerlens-toolpath",
+ "rayon",
+]
+
+[[package]]
 name = "layerlens-egui"
 version = "0.1.0"
 dependencies = [
