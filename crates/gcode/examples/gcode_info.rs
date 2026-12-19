@@ -1,10 +1,32 @@
 //! Prints a summary of a G-code file: `cargo run --release --example gcode_info -- file.gcode.3mf`
+use layerlens_gcode::Options;
+
+fn options(motion_log: bool) -> Options {
+    Options { motion_log, ..Default::default() }
+}
+
+/// The median parse time of `n` runs, with the motion log on or off.
+fn median(path: &str, motion_log: bool, n: usize) -> std::time::Duration {
+    let mut times: Vec<f64> = (0..n)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            layerlens_gcode::read_path(path, &options(motion_log), &(), &layerlens_gcode::Cancel::new()).expect("read");
+            t.elapsed().as_secs_f64()
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    std::time::Duration::from_secs_f64(times[times.len() / 2])
+}
+
 fn main() {
     let path = std::env::args().nth(1).expect("usage: gcode_info <file>");
     let t = std::time::Instant::now();
-    let p = layerlens_gcode::read_path(&path, &Default::default(), &(), &layerlens_gcode::Cancel::new()).expect("read");
+    let p = layerlens_gcode::read_path(&path, &options(true), &(), &layerlens_gcode::Cancel::new()).expect("read");
     let r = p.report();
     println!("parsed in {:?}", t.elapsed());
+    if let Some(m) = &p.motion {
+        println!("motion log: {} moves, {} states", m.moves.len(), m.states.len());
+    }
     println!(
         "flavour {:?} lines {} moves {} segments {} layers {} (header {:?})",
         r.flavour,
@@ -33,4 +55,8 @@ fn main() {
         }
     }
     println!("features {per:?}");
+    let off = median(&path, false, 5);
+    let on = median(&path, true, 5);
+    let overhead = (on.as_secs_f64() / off.as_secs_f64() - 1.0) * 100.0;
+    println!("median of 5: log off {off:?}, log on {on:?} ({overhead:+.1} %)");
 }

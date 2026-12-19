@@ -1,9 +1,18 @@
-//! Sequential interpreter: machine state, layers, deposition, widths, seams, arcs.
+//! Sequential interpreter: machine state, layers, deposition, widths, seams, arcs, and (optionally) the motion
+//! log.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
-use crate::lexer::{Cmd, FeatTag, Lexed, PE, PF, PI as P_I, PJ, PR, PX, PY, PZ, Params};
-use crate::{Bounds, Cancel, Error, Feature, Header, Layer, Options, Progress, Report, Segment, Tool, Toolpaths, Travel};
+use crate::lexer::{Cmd, FeatTag, Lexed, NO_TOOL, PE, PF, PI as P_I, PJ, PR, PX, PY, PZ, Params};
+use crate::motion::{MotionLog, initial_state, retract_length};
+use crate::{
+    Bounds, Cancel, Error, Feature, Header, JunctionKind, Layer, MachineState, Options, Progress, Report, Segment, Tool, Toolpaths, Travel,
+    move_flags,
+};
+
+/// Speed of a firmware retraction (G10/G11) in mm/s.
+const FW_RETRACT_FEED: f32 = 40.0;
 
 #[derive(Default)]
 struct LayerBuild {
@@ -11,6 +20,8 @@ struct LayerBuild {
     h_comment: Option<f32>,
     z_extrude_max: Option<f32>,
     segments: Vec<Segment>,
+    /// Index of the move that deposited each segment, in [`Motion::moves`]; only filled with the motion log on.
+    segment_moves: Vec<u32>,
     travels: Vec<Travel>,
     time_s: f64,
 }
@@ -39,12 +50,22 @@ struct Interp<'a> {
     out_of_bed: u64,
     /// The end of the last extrusion in this layer, and whether a retraction (or wipe) followed it.
     travel_from: Option<([f32; 2], bool)>,
+    /// The motion log, present only with `Options::motion_log`.
+    log: Option<MotionLog>,
+    /// Feed scale from M220 (1.0 = normal); scales the logged speed only.
+    feed_scale: f64,
+    /// Flags the next logged move gets from M400, G28 or G92.
+    pending: u8,
+    /// Firmware retraction length in mm, from the header.
+    retract_len: f32,
 }
 
 pub(crate) fn interpret(lexed: &Lexed, header: Header, opts: &Options, progress: &dyn Progress, cancel: &Cancel) -> Result<Toolpaths, Error> {
     let area = PI * (header.filament_diameter as f64 * 0.5).powi(2);
     let max_tool = header.filament_colours.len() as i32 - 1;
     let last_width = header.nozzle_diameter * 1.125;
+    let log = opts.motion_log.then(|| MotionLog::new([0.0, 0.0, 0.0], initial_state(&header)));
+    let retract_len = if opts.motion_log { retract_length(&header) } else { 0.0 };
     let mut it = Interp {
         opts,
         header,
@@ -68,6 +89,10 @@ pub(crate) fn interpret(lexed: &Lexed, header: Header, opts: &Options, progress:
         used: [false; 16],
         out_of_bed: 0,
         travel_from: None,
+        log,
+        feed_scale: 1.0,
+        pending: 0,
+        retract_len,
     };
     let n = lexed.chunks.len().max(1);
     for (ci, chunk) in lexed.chunks.iter().enumerate() {
@@ -123,6 +148,7 @@ impl Interp<'_> {
                     self.max_tool = self.max_tool.max(t as i32);
                     self.continuous = false;
                     self.travel_from = None;
+                    self.mark(|s| s.tool = t as u8);
                 }
             }
             Cmd::ColourChange => {
@@ -132,6 +158,7 @@ impl Interp<'_> {
                 self.tool = next as u8;
                 self.continuous = false;
                 self.travel_from = None;
+                self.mark(|s| s.tool = next as u8);
             }
             Cmd::LayerChange => {
                 self.in_print = true;
@@ -168,24 +195,100 @@ impl Interp<'_> {
                 }
                 self.feature = tag;
                 self.width_comment = None;
+                let f = match tag {
+                    FeatTag::Known(f) => f,
+                    FeatTag::Custom => Feature::Other,
+                };
+                self.mark(|s| s.feature = f as u8);
             }
             Cmd::WipeStart => self.wiping = true,
             Cmd::WipeEnd => self.wiping = false,
-            // Motion-log commands: the log is not built yet, so they change nothing.
-            Cmd::Wait(_)
-            | Cmd::Sync
-            | Cmd::Jump
-            | Cmd::Accel(_)
-            | Cmd::Jerk(_)
-            | Cmd::MaxAccel(_)
-            | Cmd::MaxSpeed(_)
-            | Cmd::VelLimit(_)
-            | Cmd::Fan(_)
-            | Cmd::NozzleTemp(..)
-            | Cmd::BedTemp(_)
-            | Cmd::ChamberTemp(_)
-            | Cmd::FeedScale(_)
-            | Cmd::FwRetract(_) => {}
+            // The machine-setting commands change the log only; they never touch the parser's own results.
+            Cmd::Wait(s) => {
+                if let Some(lg) = self.log.as_mut() {
+                    // A wait belongs to no state change: it gets no pending flag and leaves them alone.
+                    lg.push(self.pos, 0.0, s.max(0.0), move_flags::WAIT);
+                }
+            }
+            Cmd::Sync => self.pending |= move_flags::SYNC,
+            Cmd::Jump => self.pending |= move_flags::JUMP,
+            Cmd::Accel(a) => self.mark(|s| {
+                if a.mask & 1 != 0 {
+                    // One value for both printing and travel.
+                    s.accel_print = a.s;
+                    s.accel_travel = a.s;
+                }
+                if a.mask & 2 != 0 {
+                    s.accel_print = a.p;
+                }
+                if a.mask & 4 != 0 {
+                    s.accel_travel = a.t;
+                }
+                if a.mask & 8 != 0 {
+                    s.accel_retract = a.r;
+                }
+            }),
+            Cmd::Jerk(p) => {
+                self.mark(|s| set4(&mut s.jerk, &p));
+                if let Some(j) = p.get(PJ) {
+                    self.mark(|s| {
+                        s.junction = j as f32;
+                        s.junction_kind = JunctionKind::Deviation;
+                    });
+                }
+                self.mark(|s| {
+                    if s.junction_kind == JunctionKind::Unknown && s.jerk != [0.0; 4] {
+                        s.junction_kind = JunctionKind::Jerk;
+                    }
+                });
+            }
+            Cmd::MaxAccel(p) => self.mark(|s| set4(&mut s.max_accel, &p)),
+            Cmd::MaxSpeed(p) => self.mark(|s| set4(&mut s.max_speed, &p)),
+            Cmd::VelLimit(v) => self.mark(|s| {
+                if v.mask & 1 != 0 {
+                    s.accel_print = v.accel;
+                    s.accel_travel = v.accel;
+                }
+                if v.mask & 2 != 0 {
+                    s.junction = v.junction;
+                    s.junction_kind = JunctionKind::SquareCorner;
+                }
+                if v.mask & 4 != 0 {
+                    s.max_speed[0] = v.velocity;
+                    s.max_speed[1] = v.velocity;
+                }
+            }),
+            Cmd::Fan(f) => self.mark(|s| s.fan = f),
+            Cmd::NozzleTemp(t, tool) => {
+                // T may name another tool than the one printing now: then the temperature is not ours.
+                if tool == NO_TOOL || tool == self.tool {
+                    self.mark(|s| s.nozzle_c = t);
+                }
+            }
+            Cmd::BedTemp(t) => self.mark(|s| s.bed_c = t),
+            Cmd::ChamberTemp(t) => self.mark(|s| s.chamber_c = t),
+            Cmd::FeedScale(percent) => self.feed_scale = (percent as f64 / 100.0).clamp(0.0, 10.0),
+            Cmd::FwRetract(retract) => {
+                let e = if retract { -self.retract_len } else { self.retract_len };
+                self.log_piece(self.pos, e, FW_RETRACT_FEED, 0);
+            }
+        }
+    }
+
+    /// Applies one change of the machine state to the log; a no-op with the log off.
+    fn mark(&mut self, f: impl FnOnce(&mut MachineState)) {
+        if let Some(lg) = &mut self.log {
+            lg.set(f);
+        }
+    }
+
+    /// Appends one logged move and returns its index (`u32::MAX` with the log off). `extra` carries the move's
+    /// own flags; the flags pending from M400, G28 or G92 describe the start of this move and so belong to its
+    /// first piece only, which is why they are taken here.
+    fn log_piece(&mut self, to: [f64; 3], e: f32, feed: f32, extra: u8) -> u32 {
+        match &mut self.log {
+            Some(lg) => lg.push(to, e, feed, extra | std::mem::take(&mut self.pending)),
+            None => u32::MAX,
         }
     }
 
@@ -230,29 +333,42 @@ impl Interp<'_> {
         self.cur().time_s += t;
 
         let deposit = self.in_print && !self.wiping && de > 1e-7 && matches!(self.feature, FeatTag::Known(_)) && total_len > 1e-5;
-        if deposit {
-            let feature = match self.feature {
-                FeatTag::Known(f) => f,
-                FeatTag::Custom => Feature::Other,
-            };
-            let xy_len: f64 = pts.windows(2).map(|w| dist2(w[0], w[1])).sum();
-            if xy_len > 1e-5 {
-                for w in pts.windows(2) {
-                    let l = dist2(w[0], w[1]);
-                    if l <= 1e-9 {
-                        continue;
-                    }
-                    let seg_de = de * l / xy_len;
-                    self.deposit(w[0], w[1], seg_de, feature);
-                }
+        let feature = match self.feature {
+            FeatTag::Known(f) => f,
+            FeatTag::Custom => Feature::Other,
+        };
+        let logging = self.log.is_some();
+        let xy_len: f64 = if deposit || logging { pts.windows(2).map(|w| dist2(w[0], w[1])).sum() } else { 0.0 };
+        let n = pts.len().saturating_sub(1);
+        let wipe = if self.wiping { move_flags::WIPE } else { 0 };
+        let feed = (self.feed / 60.0 * self.feed_scale) as f32;
+        let broke = de < 0.0 || dist2(self.pos, target) > 1e-6;
+        // One move per path piece; a deposited piece records its move together with its segment.
+        for (k, w) in pts.windows(2).enumerate() {
+            let l = dist2(w[0], w[1]);
+            let de_piece = if xy_len > 1e-5 { de * l / xy_len } else { de };
+            if l == 0.0 && de_piece == 0.0 && w[0][2] == w[1][2] {
+                continue; // nothing changes: no move at all
             }
-        } else if de < 0.0 || dist2(self.pos, target) > 1e-6 {
-            self.continuous = false;
+            let mut extra = wipe;
+            if code > 1 && k + 1 < n {
+                // Every piece of a tessellated arc but its last one is an inner piece.
+                extra |= move_flags::ARC;
+            }
+            let mv = self.log_piece(w[1], de_piece as f32, feed, extra);
+            if deposit {
+                if xy_len > 1e-5 && l > 1e-9 {
+                    self.deposit(w[0], w[1], de_piece, feature, mv);
+                }
+            } else if broke {
+                self.continuous = false;
+            }
         }
         self.pos = target;
     }
 
-    fn deposit(&mut self, a: [f64; 3], b: [f64; 3], de: f64, feature: Feature) {
+    fn deposit(&mut self, a: [f64; 3], b: [f64; 3], de: f64, feature: Feature, mv: u32) {
+        let logging = self.log.is_some();
         let len = dist2(a, b);
         let nozzle = self.header.nozzle_diameter;
         let h = self.cur().h_comment.or(self.header.layer_height).unwrap_or(0.2).max(0.01) as f64;
@@ -289,6 +405,9 @@ impl Interp<'_> {
         let l = self.cur();
         l.z_extrude_max = Some(l.z_extrude_max.map_or(z, |m| m.max(z)));
         l.segments.push(Segment { a: [a[0] as f32, a[1] as f32], b: [b[0] as f32, b[1] as f32], width, filament: tool, feature, seam_start });
+        if logging {
+            l.segment_moves.push(mv);
+        }
     }
 
     fn arc_points(&self, code: u8, p: &Params, end: [f64; 3]) -> Vec<[f64; 3]> {
@@ -355,6 +474,7 @@ impl Interp<'_> {
             match merged.last_mut() {
                 Some(m) if (ztop(m) - ztop(&l)).abs() < 1e-3 => {
                     m.segments.extend(l.segments);
+                    m.segment_moves.extend(l.segment_moves);
                     m.travels.extend(l.travels);
                     m.time_s += l.time_s;
                 }
@@ -362,6 +482,8 @@ impl Interp<'_> {
             }
         }
         let mut layers = Vec::with_capacity(merged.len());
+        // The move indices travel with their segments through the sorting and merging above.
+        let mut segment_moves: Vec<Vec<u32>> = Vec::with_capacity(merged.len());
         let mut prev = 0.0f32;
         for l in merged {
             let z = ztop(&l);
@@ -372,6 +494,7 @@ impl Interp<'_> {
                 _ => gap,
             }
             .clamp(0.01, 2.0);
+            segment_moves.push(l.segment_moves);
             layers.push(Layer { z_top: z, height: h, segments: l.segments, time_s: l.time_s as f32, travels: l.travels });
             prev = z;
         }
@@ -407,9 +530,19 @@ impl Interp<'_> {
                 used: self.used[i],
             })
             .collect();
-        let mut paths = Toolpaths { layers, tools, header, bounds: Bounds::EMPTY, model_bounds: Bounds::EMPTY, report, motion: None };
+        let motion = self.log.take().map(|lg| Arc::new(lg.into_motion(segment_moves)));
+        let mut paths = Toolpaths { layers, tools, header, bounds: Bounds::EMPTY, model_bounds: Bounds::EMPTY, report, motion };
         paths.update_bounds();
         Ok(paths)
+    }
+}
+
+/// Writes the X Y Z E parameters of a command into a `[x, y, z, e]` array; absent parameters keep their value.
+fn set4(dst: &mut [f32; 4], p: &Params) {
+    for (i, slot) in [PX, PY, PZ, PE].into_iter().enumerate() {
+        if let Some(v) = p.get(slot) {
+            dst[i] = v as f32;
+        }
     }
 }
 

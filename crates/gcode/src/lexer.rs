@@ -48,7 +48,7 @@ pub(crate) struct VelLimit {
 const SLOTS_XYZE: u8 = (1 << PX) | (1 << PY) | (1 << PZ) | (1 << PE);
 const SLOTS_XYZEJ: u8 = SLOTS_XYZE | (1 << PJ);
 /// The T parameter of M104/M109 was absent: the temperature applies to the current tool.
-const NO_TOOL: u8 = 255;
+pub(crate) const NO_TOOL: u8 = 255;
 /// Klipper machine setting, whole word, case-insensitive.
 const VEL_LIMIT_WORD: &[u8] = b"SET_VELOCITY_LIMIT";
 

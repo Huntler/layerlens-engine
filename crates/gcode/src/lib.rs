@@ -18,6 +18,7 @@
 mod header;
 mod interp;
 mod lexer;
+mod motion;
 pub mod synth;
 #[cfg(feature = "gcode-3mf")]
 mod threemf;
