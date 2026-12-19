@@ -4,9 +4,13 @@
 use layerlens_beads::{BeadPrint, nominal};
 use layerlens_toolpath::{Cancel, Progress, Toolpaths};
 
-use crate::config::SimConfig;
+use crate::config::{Kinematics, SimConfig};
+use crate::flow::Flow;
+use crate::heat::{self, Air};
+use crate::materials::{GENERIC, MaterialProps};
 use crate::plan::plan;
-use crate::{Error, ghosting};
+use crate::ringing::Ringing;
+use crate::{Error, lay, layer_lines, ringing, strings, surface, warping};
 
 /// Simulates a print: the beads `paths` really becomes on the machine `cfg` describes.
 ///
@@ -30,19 +34,67 @@ pub fn simulate(paths: &Toolpaths, cfg: &SimConfig, progress: &dyn Progress, can
         return Ok(out);
     }
     let Some(motion) = paths.motion.as_deref() else { return Err(Error::NoMotion) };
-    let mut out = nominal(paths);
-    if cfg.effects.ghosting > 0.0 {
-        let plan = plan(motion, &cfg.printer);
-        progress.report("SIMULATING", 0.3);
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
+    let materials: Vec<MaterialProps> = paths.tools.iter().map(|t| cfg.material_for(t.kind.as_deref().unwrap_or_default())).collect();
+    let stop = |done: f32| {
+        progress.report("SIMULATING", done);
+        if cancel.is_cancelled() { Err(Error::Cancelled) } else { Ok(()) }
+    };
+    let on = &cfg.effects;
+    let plan = plan(motion, &cfg.printer);
+    stop(0.15)?;
+    let lags: Vec<f32> = materials.iter().map(|m| m.pressure_lag).collect();
+    let air = Air::new(motion, &cfg);
+    let loads = match cfg.kinematics_for(&paths.header) {
+        Kinematics::Bedslinger => ringing::loads(motion, &materials.iter().map(|m| m.density_g_cm3).collect::<Vec<_>>()),
+        _ => Vec::new(),
+    };
+    let job = lay::Job {
+        motion,
+        plan: &plan,
+        cfg: &cfg,
+        flow: (on.flow > 0.0 || on.stringing > 0.0).then(|| Flow::new(motion, &plan, &cfg, &lags)),
+        ringing: (on.ghosting > 0.0).then(|| Ringing::new(&plan, &cfg.printer, &loads)),
+    };
+    let (mut out, laid) = lay::apply(paths, &job, nominal(paths));
+    stop(0.5)?;
+    if on.gloss > 0.0 || on.layer_lines > 0.0 || on.sagging > 0.0 {
+        let warmth = heat::warmth(&out, &laid, motion, &materials, &air);
+        if on.gloss > 0.0 {
+            heat::gloss(&mut out, &laid, &warmth, &materials, on.gloss);
         }
-        out = ghosting::apply(paths, motion, &plan, &cfg, out);
+        if on.layer_lines > 0.0 {
+            heat::shrink(&mut out, &warmth, &materials, paths, on.layer_lines);
+        }
+        stop(0.65)?;
+        if on.sagging > 0.0 {
+            out = surface::sag(out, &warmth, &cfg);
+        }
     }
-    // The stages still to come go here: extrusion, layer lines, heat, sagging, strings and warping.
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
+    stop(0.8)?;
+    if on.top_surface > 0.0 {
+        out = surface::tops(out, &cfg);
     }
-    progress.report("SIMULATING", 1.0);
+    layer_lines::apply(&mut out, &cfg);
+    if let Some(flow) = job.flow.as_ref().filter(|_| on.stringing > 0.0) {
+        stop(0.9)?;
+        out = strings::add(out, motion, &plan, flow, &materials, &cfg);
+    }
+    // Last, because it depends on all layers.
+    if on.warping > 0.0 {
+        warping::apply(&mut out, &cfg, &main_material(paths, &materials), &air);
+    }
+    stop(1.0)?;
     Ok(out)
+}
+
+/// The material most of the print is made of.
+fn main_material(paths: &Toolpaths, materials: &[MaterialProps]) -> MaterialProps {
+    let mut lengths = vec![0.0f64; materials.len()];
+    for s in paths.layers.iter().flat_map(|l| &l.segments) {
+        if let Some(sum) = lengths.get_mut(s.filament as usize) {
+            *sum += f64::from(s.length());
+        }
+    }
+    let most = (0..lengths.len()).max_by(|a, b| lengths[*a].total_cmp(&lengths[*b]));
+    most.map_or(GENERIC, |i| materials[i])
 }

@@ -19,11 +19,6 @@ pub(crate) fn unit(h: u64) -> f32 {
     ((h >> 32) as f64 * 2.328_306_4e-10) as f32
 }
 
-/// A hash as a float in [-1, 1).
-pub(crate) fn signed(h: u64) -> f32 {
-    unit(h) * 2.0 - 1.0
-}
-
 /// A bounded, bell-shaped number in about [-1.73, 1.73] with a standard deviation of 1: four hashes averaged, then
 /// rescaled. Bounded on purpose: no stage may ever produce an infinite or absurd detail.
 pub(crate) fn gauss(seed: u64, tag: u64, a: u64, b: u64) -> f32 {
@@ -54,7 +49,6 @@ mod tests {
             let u = unit(h);
             assert!((0.0..1.0).contains(&u), "{u}");
             assert_eq!(u, unit(hash(i, 7, i * 3, i.wrapping_mul(5))));
-            assert!((-1.0..1.0).contains(&signed(h)), "{}", signed(h));
         }
         // Different seeds and tags must not give the same stream.
         assert_ne!(hash(1, 1, 0, 0), hash(2, 1, 0, 0));

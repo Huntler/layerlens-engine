@@ -44,6 +44,11 @@ impl Planned {
         [up, (self.time - up - down).max(0.0), down]
     }
 
+    /// Speed `dt` seconds into the move, mm/s.
+    pub fn speed_at(&self, dt: f32) -> f32 {
+        (self.v0 + self.accel * dt.max(0.0)).min(self.vc).min(self.v1 + self.accel * (self.time - dt).max(0.0))
+    }
+
     /// How far the move is after `dt` seconds, mm.
     pub fn travelled(&self, dt: f32) -> f32 {
         if self.len <= 0.0 || dt <= 0.0 {

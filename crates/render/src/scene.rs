@@ -376,7 +376,8 @@ impl Scene {
             attr_chunk: chunk as u32,
             filament_count: v.filament_count,
             layers: v.layers.clone(),
-            wires: v.wires.len() as u32,
+            // Simulated beads bring their own strings.
+            wires: if bvh.is_some() { 0 } else { v.wires.len() as u32 },
             model_bounds,
             bounds,
         };

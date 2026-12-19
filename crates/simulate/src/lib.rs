@@ -14,17 +14,21 @@
 #![deny(missing_docs)]
 
 pub mod config;
-mod ghosting;
+mod flow;
+mod heat;
+mod lay;
+mod layer_lines;
 pub mod materials;
 pub mod params;
 mod plan;
 mod ringing;
 pub mod run;
+mod strings;
+mod surface;
+mod warping;
 
 pub use run::simulate;
 
-// The physics stages that come next use all of this; the frame alone uses none of it.
-#[allow(dead_code)]
 pub(crate) mod rng;
 
 /// Errors that a simulation run can produce.

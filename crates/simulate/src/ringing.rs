@@ -8,6 +8,7 @@
 //! mean of its plain positions at those times. That mean also rounds the path a little, which on curves outweighs the
 //! outward swing. The delays are counted from their mean: a shaper makes everything late, the filament included.
 
+use layerlens_toolpath::{Motion, move_flags};
 use rayon::prelude::*;
 
 use crate::config::{Axis, InputShaper, Printer, ShaperType};
@@ -17,6 +18,9 @@ use crate::plan::Planned;
 const CHUNK: usize = 1 << 14;
 /// Ringing from before a chunk is followed back until this much of it is left.
 const FORGOTTEN: f64 = 1e-5;
+
+/// Cross-section of 1.75 mm filament, mm².
+const FILAMENT: f32 = 2.405;
 
 /// One axis as a damped spring.
 #[derive(Clone, Copy, Debug)]
@@ -29,8 +33,9 @@ struct Spring {
 }
 
 impl Spring {
-    fn new(axis: Axis) -> Self {
-        let w = f64::from(axis.frequency_hz.max(1.0)) * std::f64::consts::TAU;
+    /// `heavier`: by which factor the moving mass has grown.
+    fn new(axis: Axis, heavier: f64) -> Self {
+        let w = heavier.sqrt().recip() * f64::from(axis.frequency_hz.max(1.0)) * std::f64::consts::TAU;
         let zeta = f64::from(axis.damping.clamp(0.001, 0.95));
         Spring { w, zeta, wd: w * (1.0 - zeta * zeta).sqrt() }
     }
@@ -72,27 +77,48 @@ fn impulses(shaper: &InputShaper, axis: Axis) -> Vec<(f64, f64)> {
     raw.into_iter().map(|(a, t)| (a / sum, t - mean)).collect()
 }
 
+/// Weight of the print at the start of every chunk of moves, g. `densities` in g/cm³ per tool.
+pub(crate) fn loads(motion: &Motion, densities: &[f32]) -> Vec<f32> {
+    let mut sum = 0.0f64;
+    motion
+        .moves
+        .chunks(CHUNK)
+        .map(|moves| {
+            let before = sum as f32;
+            for m in moves.iter().filter(|m| m.e > 0.0 && m.flags & (move_flags::WAIT | move_flags::JUMP) == 0) {
+                let tool = motion.states.get(m.state as usize).map_or(0, |s| s.tool as usize);
+                // Priming after a retraction counts too; next to the print it weighs nothing.
+                sum += f64::from(m.e * FILAMENT * 1e-3 * densities.get(tool).copied().unwrap_or(1.24));
+            }
+            before
+        })
+        .collect()
+}
+
 /// Offset and speed of both axes at the start of a move, just before its corner kick.
 type State = [[f32; 2]; 2];
 
 /// The ringing of a whole print.
 pub(crate) struct Ringing<'a> {
     plan: &'a [Planned],
-    springs: [Spring; 2],
+    /// Per chunk of moves: the springs of X and Y.
+    springs: Vec<[Spring; 2]>,
     shapers: [Vec<(f64, f64)>; 2],
     states: Vec<State>,
 }
 
 impl<'a> Ringing<'a> {
-    /// Solves the springs over the whole plan.
-    pub fn new(plan: &'a [Planned], printer: &Printer) -> Self {
-        let springs = [Spring::new(printer.x), Spring::new(printer.y)];
+    /// Solves the springs over the whole plan. `loads`, from [`loads`], slows the Y axis where the bed moves along it.
+    pub fn new(plan: &'a [Planned], printer: &Printer, loads: &[f32]) -> Self {
+        let heavier = |c: usize| 1.0 + f64::from(loads.get(c).copied().unwrap_or(0.0) / printer.bed_mass_g.max(1.0));
+        let springs: Vec<[Spring; 2]> =
+            (0..plan.len().div_ceil(CHUNK)).map(|c| [Spring::new(printer.x, 1.0), Spring::new(printer.y, heavier(c))]).collect();
         let shapers = [impulses(&printer.input_shaper, printer.x), impulses(&printer.input_shaper, printer.y)];
-        let slowest = springs.iter().map(|s| s.zeta * s.w).fold(f64::INFINITY, f64::min);
-        let memory = -FORGOTTEN.ln() / slowest;
         let mut states = vec![State::default(); plan.len()];
         states.par_chunks_mut(CHUNK).enumerate().for_each(|(c, out)| {
             let first = c * CHUNK;
+            let slowest = springs[c].iter().map(|s| s.zeta * s.w).fold(f64::INFINITY, f64::min);
+            let memory = -FORGOTTEN.ln() / slowest;
             let since = plan[first].t0 - memory;
             let warm = plan[..first].partition_point(|p| p.t0 < since);
             let mut s = [[0.0f64; 2]; 2];
@@ -100,7 +126,7 @@ impl<'a> Ringing<'a> {
                 if i >= first {
                     out[i - first] = s.map(|axis| axis.map(|x| x as f32));
                 }
-                for (axis, spring) in springs.iter().enumerate() {
+                for (axis, spring) in springs[c].iter().enumerate() {
                     s[axis] = advance(plan, i, axis, spring, s[axis], plan[i].time);
                 }
             }
@@ -134,7 +160,7 @@ impl<'a> Ringing<'a> {
         }
         let since = (t - plan[j].t0).max(0.0) as f32;
         let start = self.states[j][axis].map(f64::from);
-        way + along(j, since) - along(i, dt) + advance(plan, j, axis, &self.springs[axis], start, since)[0]
+        way + along(j, since) - along(i, dt) + advance(plan, j, axis, &self.springs[j / CHUNK][axis], start, since)[0]
     }
 }
 
@@ -171,13 +197,13 @@ mod tests {
     /// The largest sideways offset on the second leg of an L, from 3 mm after the corner on.
     fn ghost(printer: &Printer, accel: f32) -> f32 {
         let plan = plan(&log(&[[0.0, 0.0], [80.0, 0.0], [80.0, 80.0]], 200.0, accel, (JunctionKind::Jerk, 9.0)), printer);
-        let ringing = Ringing::new(&plan, printer);
+        let ringing = Ringing::new(&plan, printer, &[]);
         (30..300).map(|i| ringing.offset(1, plan[1].time_at(i as f32 * 0.1))[0].abs()).fold(0.0, f32::max)
     }
 
     #[test]
     fn the_step_response_is_the_textbook_one() {
-        let s = Spring::new(Axis { frequency_hz: 40.0, damping: 0.1 });
+        let s = Spring::new(Axis { frequency_hz: 40.0, damping: 0.1 }, 1.0);
         // 12 000 mm/s² at 40 Hz: 0.19 mm at rest, and an overshoot of e^(−πζ/√(1−ζ²)).
         let rest = -12_000.0 / (s.w * s.w);
         assert!((rest.abs() - 0.19).abs() < 0.001);
@@ -194,7 +220,7 @@ mod tests {
     fn ghosts_are_one_period_of_travel_apart() {
         let p = printer(ShaperType::None, 0.0);
         let plan = plan(&log(&[[0.0, 0.0], [80.0, 0.0], [80.0, 200.0]], 200.0, 20_000.0, (JunctionKind::Jerk, 9.0)), &p);
-        let ringing = Ringing::new(&plan, &p);
+        let ringing = Ringing::new(&plan, &p, &[]);
         // Upward zero crossings of the sideways offset, at full speed.
         let at = |y: f32| ringing.offset(1, plan[1].time_at(y))[0];
         let crossings: Vec<f32> = (200..3000).map(|i| i as f32 * 0.01).filter(|y| at(*y) < 0.0 && at(*y + 0.01) >= 0.0).collect();
@@ -225,7 +251,7 @@ mod tests {
         let out = |kind| {
             let p = printer(kind, 0.0);
             let plan = plan(&log(&points, 100.0, 10_000.0, (JunctionKind::Jerk, 20.0)), &p);
-            let ringing = Ringing::new(&plan, &p);
+            let ringing = Ringing::new(&plan, &p, &[]);
             let turn = 300..660;
             let n = turn.len() as f32;
             turn.map(|i| (ringing.offset(i, 0.0), points[i])).map(|(o, q)| (o[0] * q[0] + o[1] * q[1]) / 20.0).sum::<f32>() / n
@@ -236,17 +262,29 @@ mod tests {
     }
 
     #[test]
+    fn a_heavy_print_detunes_the_shaper() {
+        let p = printer(ShaperType::Mzv, 0.0);
+        let plan = plan(&log(&[[0.0, 0.0], [0.0, 80.0], [80.0, 80.0]], 200.0, 10_000.0, (JunctionKind::Jerk, 9.0)), &p);
+        // Along X after a corner that stopped Y: the offset in Y.
+        let worst = |load: f32| {
+            let ringing = Ringing::new(&plan, &p, &[load]);
+            (30..300).map(|i| ringing.offset(1, plan[1].time_at(i as f32 * 0.1))[1].abs()).fold(0.0, f32::max)
+        };
+        assert!(worst(400.0) > 2.0 * worst(0.0), "{} {}", worst(400.0), worst(0.0));
+    }
+
+    #[test]
     fn chunks_do_not_show() {
         // A zigzag over several chunks, solved in chunks and in one go.
         let p = printer(ShaperType::None, 0.0);
         let points: Vec<[f32; 2]> = (0..CHUNK * 2 + 100).map(|i| [i as f32 * 0.3, (i % 2) as f32 * 0.4]).collect();
         let plan = plan(&log(&points, 100.0, 5000.0, (JunctionKind::Jerk, 9.0)), &p);
-        let ringing = Ringing::new(&plan, &p);
+        let ringing = Ringing::new(&plan, &p, &[]);
         let mut s = [[0.0f64; 2]; 2];
         for (i, state) in ringing.states.iter().enumerate() {
             for axis in 0..2 {
                 assert!((f64::from(state[axis][0]) - s[axis][0]).abs() < 2e-5, "move {i}");
-                s[axis] = advance(&plan, i, axis, &ringing.springs[axis], s[axis], plan[i].time);
+                s[axis] = advance(&plan, i, axis, &ringing.springs[0][axis], s[axis], plan[i].time);
             }
         }
     }

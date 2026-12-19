@@ -106,7 +106,7 @@ pub const PARAMETERS: &[Parameter] = &[
         min: 50.0,
         max: 10_000.0,
         default: 900.0,
-        help: "What the bed has to warm; a heavy bed holds heat and warps less, a light one cycles faster.",
+        help: "What a moving bed weighs; the lighter it is, the more a heavy print lowers the frequency of the Y axis.",
     },
     Parameter {
         path: "printer.pressure_advance_error_s",
@@ -114,7 +114,7 @@ pub const PARAMETERS: &[Parameter] = &[
         unit: "s",
         min: 0.0,
         max: 0.1,
-        default: 0.005,
+        default: 0.001,
         help: "How far the firmware's pressure advance is off; too little bulges the corners, too much thins them.",
     },
     Parameter {

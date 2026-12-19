@@ -18,7 +18,7 @@ const DEFAULT_JSON: &str = r#"{
     "y": { "frequency_hz": 38, "damping": 0.1 },
     "input_shaper": { "type": "mzv", "mistuning": 0.05 },
     "bed_mass_g": 900,
-    "pressure_advance_error_s": 0.005,
+    "pressure_advance_error_s": 0.001,
     "feeder_eccentricity": 0.004,
     "feeder_circumference_mm": 23,
     "filament_drift": 0.006,

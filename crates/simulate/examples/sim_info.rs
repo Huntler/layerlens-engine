@@ -1,0 +1,47 @@
+//! What a simulation does to a print: `sim_info <file> [config.json]`. Beads, time and the spread of their sizes.
+use std::time::Instant;
+
+use layerlens_beads::{Bead, nominal};
+use layerlens_gcode::{Cancel, Feature, Options, read_path};
+use layerlens_simulate::{config::SimConfig, simulate};
+
+/// The 1 %, 50 % and 99 % values.
+fn spread(mut v: Vec<f32>) -> String {
+    v.sort_by(f32::total_cmp);
+    let at = |q: f32| v.get((v.len().max(1) as f32 * q) as usize).copied().unwrap_or(f32::NAN);
+    format!("{:.3} / {:.3} / {:.3}", at(0.01), at(0.5), at(0.99))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = args.get(1).map_or_else(SimConfig::default, |f| {
+        let (cfg, warnings) = SimConfig::from_json(&std::fs::read_to_string(f).expect("read the config")).expect("config");
+        warnings.iter().for_each(|w| println!("warning: {w}"));
+        cfg
+    });
+    let paths = read_path(&args[0], &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("read the print");
+    let plain = nominal(&paths);
+    let start = Instant::now();
+    let stage = |_: &str, done: f32| println!("{:>6.0} ms  {:>3.0} %", start.elapsed().as_secs_f64() * 1e3, done * 100.0);
+    let print = simulate(&paths, &cfg, &stage, &Cancel::new()).expect("simulate");
+    println!("beads {} -> {}", plain.beads.len(), print.beads.len());
+    let volume = |beads: &[Bead]| {
+        let one = |b: &Bead| {
+            let (w, h) = ((b.width[0] + b.width[1]) * 0.5, (b.height[0] + b.height[1]) * 0.5);
+            f64::from((w - 0.2146 * h) * h * (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]))
+        };
+        beads.iter().map(one).sum::<f64>()
+    };
+    println!("volume {:.1} -> {:.1} mm³", volume(&plain.beads), volume(&print.beads));
+    println!("(1 % / median / 99 %)");
+    for f in [Feature::OuterWall, Feature::Top, Feature::Bridge] {
+        let of = |each: &dyn Fn(&Bead) -> f32| spread(print.beads.iter().filter(|b| b.feature == f as u8).map(each).collect());
+        println!("{:<10} width {}  height {}", f.label(), of(&|b| b.width[0]), of(&|b| b.height[0]));
+        println!(
+            "           z {}  gloss {}",
+            of(&|b| b.a[2] - (print.layers[b.layer as usize][0] - print.layers[b.layer as usize][1] * 0.5)),
+            of(&|b| f32::from(b.gloss))
+        );
+    }
+    println!("finite: {}", print.beads.iter().all(|b| b.a.iter().chain(&b.b).chain(&b.width).chain(&b.height).all(|x| x.is_finite())));
+}

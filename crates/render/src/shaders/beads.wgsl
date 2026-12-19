@@ -313,6 +313,9 @@ fn print_shade(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<functi
     if (flags & F_CUT) != 0u && iz == max_layer() && max_layer() < nl() - 1 && h.face == 1u {
         s.albedo = mix(s.albedo, vec3<f32>(0.26, 0.11, 0.92), 0.35);
     }
+    // Gloss: 128 is the filament as it is, 255 half as rough, below that duller.
+    let gloss = f32((beads[h.mat * 10u + 8u] >> 14u) & 255u) / 128.0;
+    if !(h.face == 2u && iz == 0) { s.rough /= max(gloss, 0.3); }
     s.rough = clamp(s.rough, 0.05, 1.0);
     return s;
 }

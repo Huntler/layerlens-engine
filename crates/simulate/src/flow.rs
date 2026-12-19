@@ -1,0 +1,196 @@
+//! Extrusion: how much plastic really comes out of the nozzle along each move.
+//!
+//! The pressure in the nozzle follows the feeder late: `K·dQ/dt + Q = Qc`, with `K` what pressure advance leaves over.
+//! Integrated, the plastic that is missing or left over between two moments is exactly `K·ΔQ`: thin starts, thick
+//! corners, and nothing lost. The drive gear's eccentricity and the filament's diameter follow the fed length.
+
+use layerlens_toolpath::{Motion, move_flags};
+
+use crate::config::SimConfig;
+use crate::plan::Planned;
+use crate::rng;
+
+/// Tag of the filament's diameter in the random hashes.
+const DRIFT: u64 = 0xF10A;
+/// The diameter drifts over about this much filament, mm (estimated).
+const DRIFT_MM: f64 = 400.0;
+/// What comes out stays within these shares of what was asked for; more would be a blob or a gap of its own.
+const SHARE: [f32; 2] = [0.3, 1.8];
+
+/// The extrusion of a whole print. Flows are in mm of filament per second.
+pub(crate) struct Flow<'a> {
+    plan: &'a [Planned],
+    /// Per move: the real flow at its start, the filament per mm of way, and the pressure lag in s.
+    start: Vec<[f32; 3]>,
+    /// Per move: filament fed before it, mm.
+    fed: Vec<f64>,
+    cfg: &'a SimConfig,
+}
+
+/// The real flow `t` seconds on, when the wanted flow runs from `from` with the constant `slope`.
+fn follow(flow: f32, from: f32, slope: f32, lag: f32, t: f32) -> f32 {
+    let late = slope * lag;
+    from + slope * t - late + (flow - from + late) * (-t / lag).exp()
+}
+
+/// The flow `dt` seconds into a move, from `[flow at the start, filament per mm, lag]`.
+fn within(p: &Planned, [mut flow, per_mm, lag]: [f32; 3], dt: f32) -> f32 {
+    if lag <= 0.0 {
+        return p.speed_at(dt) * per_mm;
+    }
+    let ramp = p.accel * per_mm;
+    let mut left = dt;
+    for (time, from, slope) in p.phases().into_iter().zip([(p.v0, ramp), (p.vc, 0.0), (p.vc, -ramp)]).map(|(t, (v, s))| (t, v * per_mm, s)) {
+        let t = left.min(time);
+        if t > 0.0 {
+            flow = follow(flow, from, slope, lag, t);
+            left -= t;
+        }
+    }
+    flow
+}
+
+impl<'a> Flow<'a> {
+    /// Follows the pressure through the whole plan. `lags` is the lag factor of every tool.
+    pub fn new(motion: &Motion, plan: &'a [Planned], cfg: &'a SimConfig, lags: &[f32]) -> Self {
+        let mut start = Vec::with_capacity(plan.len());
+        let mut fed = Vec::with_capacity(plan.len());
+        let (mut flow, mut sum) = (0.0f32, 0.0f64);
+        // Pressure that retractions took away, as flow; pushing the filament back returns it.
+        let mut taken = 0.0f32;
+        let mut before = 0.0f32;
+        for (m, p) in motion.moves.iter().zip(plan) {
+            let tool = motion.states.get(m.state as usize).map_or(0, |s| s.tool as usize);
+            let lag = cfg.printer.pressure_advance_error_s * lags.get(tool).copied().unwrap_or(1.0);
+            let moved = m.flags & (move_flags::WAIT | move_flags::JUMP) == 0;
+            let per_mm = if p.len > 0.0 && moved { m.e.max(0.0) / p.len } else { 0.0 };
+            start.push([flow, per_mm, lag]);
+            fed.push(sum);
+            flow = within(p, [flow, per_mm, lag], p.time);
+            if moved {
+                sum += f64::from(m.e);
+                if lag > 0.0 && p.len <= 0.0 && m.e > 0.0 {
+                    let back = taken.min(m.e / lag);
+                    flow += back;
+                    taken -= back;
+                } else if lag > 0.0 && m.e < 0.0 {
+                    // The flow has died down by the end of the move; what counts is what it was.
+                    taken = taken.max((-m.e / lag).min(before));
+                    flow = (flow + m.e / lag).max(0.0);
+                }
+                if per_mm > 0.0 {
+                    before = flow;
+                    taken = 0.0;
+                }
+            }
+        }
+        Flow { plan, start, fed, cfg }
+    }
+
+    /// Share of the wanted plastic that comes out around `s` mm into move `i`, averaged over a bead width.
+    pub fn share(&self, i: usize, s: f32, width: f32) -> f32 {
+        let p = &self.plan[i];
+        let [_, per_mm, lag] = self.start[i];
+        if per_mm <= 0.0 {
+            return 1.0;
+        }
+        let (a, b) = ((s - width * 0.5).max(0.0), (s + width * 0.5).min(p.len));
+        let at = |s: f32| within(p, self.start[i], p.time_at(s));
+        // Short moves average over their own length only, so what they miss is not counted twice.
+        let pressure = if b > a { -lag * (at(b) - at(a)) / (per_mm * (b - a)) } else { 0.0 };
+        let fed = self.fed[i] + f64::from(per_mm * s);
+        let printer = &self.cfg.printer;
+        let turn = (fed / f64::from(printer.feeder_circumference_mm)).fract() as f32 * std::f32::consts::TAU;
+        let feeder = printer.feeder_eccentricity * turn.sin();
+        let drift = printer.filament_drift * (2.0 * rng::noise1(self.cfg.seed, DRIFT, fed / DRIFT_MM) - 1.0);
+        (1.0 + self.cfg.effects.flow * (pressure + feeder + drift)).clamp(SHARE[0], SHARE[1])
+    }
+
+    /// Filament still under pressure at the end of move `i`, mm: what can ooze on the way to the next line.
+    pub fn leftover(&self, i: usize) -> f32 {
+        within(&self.plan[i], self.start[i], self.plan[i].time) * self.start[i][2]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use layerlens_toolpath::JunctionKind;
+
+    use super::*;
+    use crate::plan::{plan, tests::log};
+
+    fn config(lag: f32) -> SimConfig {
+        let mut cfg = SimConfig::default();
+        cfg.printer.pressure_advance_error_s = lag;
+        cfg.printer.feeder_eccentricity = 0.0;
+        cfg.printer.filament_drift = 0.0;
+        cfg
+    }
+
+    #[test]
+    fn starts_are_thin_and_ends_are_thick() {
+        let cfg = config(0.002);
+        let motion = log(&[[0.0, 0.0], [60.0, 0.0]], 100.0, 2000.0, (JunctionKind::Jerk, 9.0));
+        let plan = plan(&motion, &cfg.printer);
+        let flow = Flow::new(&motion, &plan, &cfg, &[1.0]);
+        assert!(flow.share(0, 1.0, 0.4) < 0.97);
+        assert!((flow.share(0, 30.0, 0.4) - 1.0).abs() < 1e-3);
+        assert!(flow.share(0, 59.0, 0.4) > 1.03);
+    }
+
+    #[test]
+    fn the_plastic_adds_up() {
+        let cfg = config(0.0005);
+        let motion = log(&[[0.0, 0.0], [40.0, 0.0], [40.0, 40.0]], 80.0, 1000.0, (JunctionKind::Jerk, 9.0));
+        let plan = plan(&motion, &cfg.printer);
+        let flow = Flow::new(&motion, &plan, &cfg, &[1.0]);
+        // Windows side by side over both moves, plus what is still in the nozzle.
+        let mut out = 0.0f64;
+        for i in 0..2 {
+            for k in 0..400 {
+                out += f64::from(flow.share(i, (k as f32 + 0.5) * 0.1, 0.1)) * f64::from(flow.start[i][1]) * 0.1;
+            }
+        }
+        out += f64::from(flow.leftover(1));
+        assert!((out - 2.0).abs() < 0.002, "{out}");
+    }
+
+    #[test]
+    fn perfect_advance_changes_nothing() {
+        let cfg = config(0.0);
+        let motion = log(&[[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]], 100.0, 2000.0, (JunctionKind::Jerk, 9.0));
+        let plan = plan(&motion, &cfg.printer);
+        let flow = Flow::new(&motion, &plan, &cfg, &[1.0]);
+        assert!((0..50).all(|k| flow.share(1, k as f32 * 0.1, 0.4) == 1.0));
+    }
+
+    #[test]
+    fn a_prime_brings_the_pressure_back() {
+        let cfg = config(0.002);
+        // Two lines with a travel between them, with and without a retraction around it.
+        let start = |retract: f32| {
+            let mut motion =
+                log(&[[0.0, 0.0], [30.0, 0.0], [30.0, 0.0], [30.0, 9.0], [30.0, 9.0], [60.0, 9.0]], 60.0, 5000.0, (JunctionKind::Jerk, 9.0));
+            for (i, e) in [(1, -retract), (2, 0.0), (3, retract)] {
+                motion.moves[i].e = e;
+            }
+            let plan = plan(&motion, &cfg.printer);
+            Flow::new(&motion, &plan, &cfg, &[1.0]).share(4, 0.2, 0.4)
+        };
+        assert!(start(0.8) > start(0.0) + 0.02, "{} {}", start(0.8), start(0.0));
+    }
+
+    #[test]
+    fn the_gear_repeats_with_its_circumference() {
+        let mut cfg = config(0.0);
+        cfg.printer.feeder_eccentricity = 0.02;
+        cfg.printer.feeder_circumference_mm = 0.5;
+        // 1 mm of filament over 100 mm of way: two turns.
+        let motion = log(&[[0.0, 0.0], [100.0, 0.0]], 100.0, 2000.0, (JunctionKind::Jerk, 9.0));
+        let plan = plan(&motion, &cfg.printer);
+        let flow = Flow::new(&motion, &plan, &cfg, &[1.0]);
+        assert!((flow.share(0, 12.5, 0.4) - 1.02).abs() < 1e-4);
+        assert!((flow.share(0, 62.5, 0.4) - 1.02).abs() < 1e-4);
+        assert!((flow.share(0, 37.5, 0.4) - 0.98).abs() < 1e-4);
+    }
+}

@@ -120,7 +120,7 @@ impl Default for Printer {
             y: Axis { frequency_hz: 38.0, damping: 0.1 },
             input_shaper: InputShaper::default(),
             bed_mass_g: 900.0,
-            pressure_advance_error_s: 0.005,
+            pressure_advance_error_s: 0.001,
             feeder_eccentricity: 0.004,
             feeder_circumference_mm: 23.0,
             filament_drift: 0.006,
