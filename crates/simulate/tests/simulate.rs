@@ -41,7 +41,18 @@ fn off() -> SimConfig {
 
 /// Every effect at 0.
 fn zero() -> Effects {
-    Effects { ghosting: 0.0, flow: 0.0, layer_lines: 0.0, top_surface: 0.0, seams: 0.0, sagging: 0.0, stringing: 0.0, warping: 0.0, gloss: 0.0 }
+    Effects {
+        ghosting: 0.0,
+        flow: 0.0,
+        layer_lines: 0.0,
+        top_surface: 0.0,
+        seams: 0.0,
+        sagging: 0.0,
+        collapse: 0.0,
+        stringing: 0.0,
+        warping: 0.0,
+        gloss: 0.0,
+    }
 }
 
 /// Records what a run reports, as `(stage, fraction)` pairs.

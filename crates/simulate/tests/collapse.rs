@@ -1,0 +1,113 @@
+//! Print failure: what nothing holds falls, and a print that works stays whole.
+
+use std::path::PathBuf;
+
+use layerlens_beads::{Bead, BeadPrint, STRING};
+use layerlens_gcode::{Cancel, Options, read_bytes, read_path};
+use layerlens_simulate::config::SimConfig;
+use layerlens_simulate::simulate;
+use layerlens_toolpath::Toolpaths;
+
+/// The default config without strings, so that every `STRING` bead is fallen plastic.
+fn config(collapse: f32) -> SimConfig {
+    let mut cfg = SimConfig::default();
+    cfg.effects.stringing = 0.0;
+    cfg.effects.collapse = collapse;
+    cfg
+}
+
+fn run(paths: &Toolpaths, cfg: &SimConfig) -> BeadPrint {
+    simulate(paths, cfg, &(), &Cancel::new()).expect("runs")
+}
+
+fn length(b: &Bead) -> f32 {
+    (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]).hypot(b.b[2] - b.a[2])
+}
+
+/// The share of the print's line length that fell.
+fn fallen(print: &BeadPrint) -> f32 {
+    let all: f32 = print.beads.iter().map(length).sum();
+    print.beads.iter().filter(|b| b.flags & STRING != 0).map(length).sum::<f32>() / all
+}
+
+fn options() -> Options {
+    Options { motion_log: true, ..Default::default() }
+}
+
+fn demo(name: &str) -> Option<Toolpaths> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo_assets").join(name);
+    path.exists().then(|| read_path(&path, &options(), &(), &Cancel::new()).expect("reads"))
+}
+
+/// Two walls 20 mm long with `gap` mm between them, 50 layers high, and one line across on top.
+fn across(gap: f32, held: bool) -> Toolpaths {
+    printed(gap, held, 220, 255)
+}
+
+/// The same at a nozzle temperature and a fan speed (0 to 255).
+fn printed(gap: f32, held: bool, nozzle: u32, fan: u32) -> Toolpaths {
+    let mut g = format!("; nozzle_diameter = 0.4\nG90\nM83\nM104 S{nozzle}\nM106 S{fan}\n");
+    for l in 1..=50 {
+        g += &format!(";LAYER_CHANGE\n;Z:{:.1}\n;HEIGHT:0.2\n;TYPE:Perimeter\nG1 Z{:.1} F3000\n", l as f32 * 0.2, l as f32 * 0.2);
+        for x in [50.0, 50.0 + gap] {
+            g += &format!("G1 X{x} Y10 F6000\nG1 X{x} Y30 E0.7 F3000\n");
+        }
+    }
+    let end = if held { 50.0 + gap } else { 50.0 + gap * 0.8 };
+    g += &format!(
+        ";LAYER_CHANGE\n;Z:10.2\n;HEIGHT:0.2\n;TYPE:Bridge infill\nG1 Z10.2 F3000\nG1 X50 Y20 F6000\nG1 X{end} Y20 E{:.3} F1800\n",
+        gap * 0.035
+    );
+    read_bytes(g.as_bytes(), &options(), &(), &Cancel::new()).expect("parses")
+}
+
+#[test]
+fn a_bridge_holds_and_a_loose_line_falls() {
+    assert_eq!(fallen(&run(&across(20.0, true), &config(1.0))), 0.0, "a 20 mm bridge fell");
+    assert!(fallen(&run(&across(80.0, true), &config(1.0))) > 0.0, "an 80 mm bridge held");
+    assert!(fallen(&run(&across(20.0, false), &config(1.0))) > 0.0, "a line that ends in the air held");
+    assert_eq!(fallen(&run(&across(20.0, false), &config(0.0))), 0.0, "it fell with the effect off");
+}
+
+/// A loose line that starts on a wall stays on it, and hangs lower the hotter it is and the slower it cools.
+#[test]
+fn heat_and_cooling_decide_how_far_a_loose_line_droops() {
+    let droop = |nozzle, fan| {
+        let mut cfg = config(1.0);
+        cfg.effects.warping = 0.0;
+        let print = run(&printed(10.0, false, nozzle, fan), &cfg);
+        let strand: Vec<&Bead> = print.beads.iter().filter(|b| b.flags & STRING != 0).collect();
+        assert!(strand.iter().any(|b| b.a[2] > 9.5), "it came off the wall");
+        10.1 - strand.iter().map(|b| b.a[2].min(b.b[2])).fold(f32::INFINITY, f32::min)
+    };
+    let (cool, hot, still) = (droop(200, 255), droop(240, 255), droop(200, 0));
+    println!("droop: 200 °C with fan {cool} mm, 240 °C with fan {hot} mm, 200 °C without {still} mm");
+    assert!(cool > 0.1 && hot > cool && still > cool, "{cool} {hot} {still}");
+}
+
+/// A 40 mm slab on a 12 mm block without supports: its underside droops from the block, the block stands, and the
+/// layers on top find hold on what froze below them.
+#[test]
+fn a_wide_block_on_a_narrow_one_droops_and_recovers() {
+    let Some(paths) = demo("overhang-fail.gcode.3mf") else { return };
+    let print = run(&paths, &config(1.0));
+    assert!(fallen(&print) > 0.05, "only {} fell", fallen(&print));
+    let stands = |l: usize| print.layer(l).iter().all(|b| b.flags & STRING == 0);
+    assert!((0..60).all(stands), "the block fell too");
+    let first = print.layer(60).iter().filter(|b| b.flags & STRING != 0).map(|b| b.a[2]);
+    let (low, high) = first.fold((f32::INFINITY, 0.0f32), |(l, h), z| (l.min(z), h.max(z)));
+    assert!(low < 8.0 && high > 11.5, "the first layer of the slab hangs from {high} to {low} mm");
+    assert!(stands(99), "the top did not recover");
+    assert!(print.beads.iter().all(|b| b.a.iter().chain(&b.b).all(|v| v.is_finite()) && b.a[2] > -0.5 && b.a[2] < 21.0));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("pool");
+    assert!(pool.install(|| run(&paths, &config(1.0))).beads == print.beads, "another number of threads, another print");
+}
+
+#[test]
+fn prints_that_work_stay_whole() {
+    for (name, most) in [("cube-simple.gcode.3mf", 0.0), ("benchy-medium.gcode.3mf", 0.001), ("multi-color-big.gcode.3mf", 0.001)] {
+        let Some(paths) = demo(name) else { continue };
+        let fell = fallen(&run(&paths, &config(1.0)));
+        assert!(fell <= most, "{name}: {fell} fell");
+    }
+}

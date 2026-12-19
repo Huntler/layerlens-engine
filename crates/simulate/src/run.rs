@@ -10,7 +10,7 @@ use crate::heat::{self, Air};
 use crate::materials::{GENERIC, MaterialProps};
 use crate::plan::plan;
 use crate::ringing::Ringing;
-use crate::{Error, lay, layer_lines, ringing, strings, surface, warping};
+use crate::{Error, collapse, lay, layer_lines, ringing, strings, surface, warping};
 
 /// Simulates a print: the beads `paths` really becomes on the machine `cfg` describes.
 ///
@@ -55,7 +55,11 @@ pub fn simulate(paths: &Toolpaths, cfg: &SimConfig, progress: &dyn Progress, can
         flow: (on.flow > 0.0 || on.stringing > 0.0).then(|| Flow::new(motion, &plan, &cfg, &lags)),
         ringing: (on.ghosting > 0.0).then(|| Ringing::new(&plan, &cfg.printer, &loads)),
     };
-    let (mut out, laid) = lay::apply(paths, &job, nominal(paths));
+    let (mut out, mut laid) = lay::apply(paths, &job, nominal(paths));
+    stop(0.4)?;
+    if on.collapse > 0.0 {
+        (out, laid) = collapse::apply(out, laid, motion, &materials, &air, &cfg);
+    }
     stop(0.5)?;
     if on.gloss > 0.0 || on.layer_lines > 0.0 || on.sagging > 0.0 {
         let warmth = heat::warmth(&out, &laid, motion, &materials, &air);

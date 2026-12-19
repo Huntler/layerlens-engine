@@ -122,7 +122,7 @@ pub(crate) fn add(print: BeadPrint, motion: &Motion, plan: &[Planned], flow: &Fl
                 return out;
             }
             let mut solid: Picture<bool> = Picture::around(beads);
-            beads.iter().for_each(|b| solid.paint(b, true, |c, _| *c = true));
+            beads.iter().filter(|b| b.flags & STRING == 0).for_each(|b| solid.paint(b, true, |c, _| *c = true));
             for (after, owner, t) in ways {
                 let tool = motion.states.get(motion.moves[after].state as usize).map_or(0, |s| s.tool);
                 let oozing = materials.get(tool as usize).map_or(1.0, |m| m.oozing);

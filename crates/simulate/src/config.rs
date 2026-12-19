@@ -152,6 +152,8 @@ pub struct Effects {
     pub seams: f32,
     /// Fresh plastic drooping on overhangs and bridges.
     pub sagging: f32,
+    /// Plastic that nothing holds falls down: failed overhangs, spaghetti.
+    pub collapse: f32,
     /// Thin threads left across travels.
     pub stringing: f32,
     /// The print curling off the bed as it cools.
@@ -162,14 +164,36 @@ pub struct Effects {
 
 impl Default for Effects {
     fn default() -> Self {
-        Self { ghosting: 1.0, flow: 1.0, layer_lines: 1.0, top_surface: 1.0, seams: 1.0, sagging: 1.0, stringing: 1.0, warping: 1.0, gloss: 1.0 }
+        Self {
+            ghosting: 1.0,
+            flow: 1.0,
+            layer_lines: 1.0,
+            top_surface: 1.0,
+            seams: 1.0,
+            sagging: 1.0,
+            collapse: 1.0,
+            stringing: 1.0,
+            warping: 1.0,
+            gloss: 1.0,
+        }
     }
 }
 
 impl Effects {
     /// The strength of every effect, in table order.
-    pub fn all(self) -> [f32; 9] {
-        [self.ghosting, self.flow, self.layer_lines, self.top_surface, self.seams, self.sagging, self.stringing, self.warping, self.gloss]
+    pub fn all(self) -> [f32; 10] {
+        [
+            self.ghosting,
+            self.flow,
+            self.layer_lines,
+            self.top_surface,
+            self.seams,
+            self.sagging,
+            self.collapse,
+            self.stringing,
+            self.warping,
+            self.gloss,
+        ]
     }
 
     /// Whether every effect is off.
@@ -516,6 +540,7 @@ impl SimConfig {
             "effects.top_surface" => Some(self.effects.top_surface),
             "effects.seams" => Some(self.effects.seams),
             "effects.sagging" => Some(self.effects.sagging),
+            "effects.collapse" => Some(self.effects.collapse),
             "effects.stringing" => Some(self.effects.stringing),
             "effects.warping" => Some(self.effects.warping),
             "effects.gloss" => Some(self.effects.gloss),
@@ -554,6 +579,7 @@ impl SimConfig {
             "effects.top_surface" => self.effects.top_surface = v,
             "effects.seams" => self.effects.seams = v,
             "effects.sagging" => self.effects.sagging = v,
+            "effects.collapse" => self.effects.collapse = v,
             "effects.stringing" => self.effects.stringing = v,
             "effects.warping" => self.effects.warping = v,
             "effects.gloss" => self.effects.gloss = v,

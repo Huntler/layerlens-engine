@@ -1,7 +1,7 @@
 //! What gravity and the plastic's own volume do to a fresh surface: bridges and overhangs sag, and solid tops rise
 //! where there is more plastic than room and sink where there is less.
 
-use layerlens_beads::{Bead, BeadPrint, SEAM};
+use layerlens_beads::{Bead, BeadPrint, SEAM, STRING};
 use layerlens_toolpath::Feature;
 use rayon::prelude::*;
 
@@ -156,6 +156,11 @@ fn sags(feature: u8) -> bool {
     !matches!(Feature::from_id(feature), Feature::SparseInfill | Feature::Support | Feature::WipeTower | Feature::SkirtBrim | Feature::Ironing)
 }
 
+/// Whether a bead lies about somewhere instead of in its layer.
+fn fallen(b: &Bead) -> bool {
+    b.flags & STRING != 0
+}
+
 /// A look at a bead from below.
 struct Look {
     bead: u32,
@@ -179,7 +184,7 @@ pub(crate) fn sag(print: BeadPrint, warmth: &Warmth, cfg: &SimConfig) -> BeadPri
         }
         let below = source.layer(l - 1);
         let mut ground: Picture<bool> = Picture::around(below);
-        below.iter().for_each(|b| ground.paint(b, true, |c, _| *c = true));
+        below.iter().filter(|b| !fallen(b)).for_each(|b| ground.paint(b, true, |c, _| *c = true));
         let mut looks = looks(beads, &ground);
         if looks.iter().all(|k| k.held >= FIRM) {
             return None;
@@ -212,7 +217,7 @@ fn looks(beads: &[Bead], ground: &Picture<bool>) -> Vec<Look> {
     let mut out = Vec::with_capacity(beads.len() * 3);
     let mut way = 0.0;
     let mut end = [f32::INFINITY; 3];
-    for (i, b) in beads.iter().enumerate().filter(|(_, b)| sags(b.feature)) {
+    for (i, b) in beads.iter().enumerate().filter(|(_, b)| sags(b.feature) && !fallen(b)) {
         let d = [b.b[0] - b.a[0], b.b[1] - b.a[1]];
         let len = d[0].hypot(d[1]);
         if len <= 0.0 {
@@ -270,13 +275,13 @@ fn bridges(looks: &mut [Look], h: f32) {
 pub(crate) fn tops(print: BeadPrint, cfg: &SimConfig) -> BeadPrint {
     per_layer(print, |source, l| {
         let beads = source.layer(l);
-        let top = |b: &Bead| b.feature == Feature::Top as u8;
+        let top = |b: &Bead| b.feature == Feature::Top as u8 && !fallen(b);
         if !beads.iter().any(top) {
             return None;
         }
         // Volume and covered area, in coarse cells.
         let mut volume: Picture<f32> = Picture::around(beads);
-        for b in beads {
+        for b in beads.iter().filter(|b| !fallen(b)) {
             let (w, h) = ((b.width[0] + b.width[1]) * 0.5, (b.height[0] + b.height[1]) * 0.5);
             let all = (w - 0.2146 * h).max(0.0) * h * (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
             volume.paint(b, false, |c, share| *c += all * share);

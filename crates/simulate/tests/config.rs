@@ -34,7 +34,7 @@ const DEFAULT_JSON: &str = r#"{
   "materials": { "PLA": { "oozing": 1.0 } },
   "effects": {
     "ghosting": 1, "flow": 1, "layer_lines": 1, "top_surface": 1, "seams": 1,
-    "sagging": 1, "stringing": 1, "warping": 1, "gloss": 1
+    "sagging": 1, "collapse": 1, "stringing": 1, "warping": 1, "gloss": 1
   }
 }"#;
 

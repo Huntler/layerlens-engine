@@ -273,6 +273,15 @@ pub const PARAMETERS: &[Parameter] = &[
         help: "Fresh plastic drooping on overhangs and bridges; 0 off, 1 true, 3 exaggerated.",
     },
     Parameter {
+        path: "effects.collapse",
+        label: "Print failure",
+        unit: "",
+        min: 0.0,
+        max: 3.0,
+        default: 1.0,
+        help: "Plastic that nothing holds droops until it is cold, or falls; 0 off, 1 true, 3 fails much sooner.",
+    },
+    Parameter {
         path: "effects.stringing",
         label: "Stringing",
         unit: "",
