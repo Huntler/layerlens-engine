@@ -197,7 +197,7 @@ fn wire_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> Hit {
 }
 
 fn world_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, coarse: bool, rng: ptr<function, Rng>) -> Hit {
-    var hv = trace_volume(ro, rd, tmax, lod, select(0u, 2u, coarse), rng);
+    var hv = print_trace(ro, rd, tmax, lod, select(0u, 2u, coarse), rng);
     if !coarse && P.imp1.w > 0.0 {
         let hw = wire_trace(ro, rd, min(tmax, hv.t));
         if hw.kind != 0u { hv = hw; }
@@ -215,7 +215,7 @@ fn world_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, coarse: bool,
 }
 
 fn occluded(p: vec3<f32>, l: vec3<f32>, dist: f32, rng: ptr<function, Rng>) -> bool {
-    if trace_volume(p, l, dist, false, 1u, rng).kind != 0u { return true; }
+    if print_trace(p, l, dist, false, 1u, rng).kind != 0u { return true; }
     return scene_trace(p, l, dist).t < dist;
 }
 
@@ -514,7 +514,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
         let p = ro + rd * hit.t;
         var s: Surf;
         if hit.kind == 1u {
-            s = print_surface(hit, p, rd, b, rng);
+            s = print_shade(hit, p, rd, b, rng);
         } else if hit.kind == 3u {
             s = wire_surface(hit);
         } else {

@@ -39,7 +39,7 @@ pub struct BuildOptions {
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        BuildOptions { group_layers: 8, max_waste_mm2: 4.0 }
+        BuildOptions { group_layers: 32, max_waste_mm2: 4.0 }
     }
 }
 

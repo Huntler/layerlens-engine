@@ -718,6 +718,7 @@ dependencies = [
  "ab_glyph",
  "bytemuck",
  "image",
+ "layerlens-beads",
  "layerlens-gcode",
  "layerlens-heightgrid",
  "layerlens-optics",

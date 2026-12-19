@@ -16,6 +16,7 @@ looks = []
 [dependencies]
 layerlens-toolpath.workspace = true
 layerlens-voxel.workspace = true
+layerlens-beads.workspace = true
 layerlens-optics.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true

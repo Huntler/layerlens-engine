@@ -26,16 +26,46 @@ const VOLUME: &str = include_str!("shaders/volume.wgsl");
 const SCENE_API: &str = include_str!("shaders/scene_api.wgsl");
 const TRACE: &str = include_str!("shaders/trace.wgsl");
 const DENOISE: &str = include_str!("shaders/denoise.wgsl");
+const PRINT_VOXEL: &str = include_str!("shaders/print_voxel.wgsl");
+const BEADS: &str = include_str!("shaders/beads.wgsl");
 
 /// The path-tracing module for a scene shader, and the number of lines before the scene's first line (for mapping
-/// compiler messages back to `scene.wgsl`).
-pub fn trace_source(scene_wgsl: &str) -> (String, usize) {
+/// compiler messages back to `scene.wgsl`). `beads` picks the module that prints extruded beads instead of voxels.
+pub fn trace_source(scene_wgsl: &str, beads: bool) -> (String, usize) {
     let head = [constants().as_str(), COMMON, VOLUME, SCENE_API, "// ---- scene.wgsl ----"].join("\n") + "\n";
     let start = head.lines().count();
-    (head + scene_wgsl + "\n" + TRACE, start)
+    let print = if beads { BEADS } else { PRINT_VOXEL };
+    (head + scene_wgsl + "\n" + TRACE + "\n" + print, start)
 }
 
 /// The denoise and develop module.
 pub fn denoise_source() -> String {
     [constants().as_str(), COMMON, DENOISE].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use wgpu::naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+
+    fn validate(src: &str, what: &str) -> Result<(), String> {
+        let module = wgsl::parse_str(src).map_err(|e| format!("{what}: {e}"))?;
+        let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
+        validator.validate(&module).map(|_| ()).map_err(|e| format!("{what}: {e}"))
+    }
+
+    /// Both trace variants (voxels and beads) parse and validate as WGSL, without a GPU.
+    #[test]
+    fn trace_variants_validate() {
+        let setting = crate::Setting::studio();
+        let scene = setting.def.wgsl.clone();
+        for beads in [false, true] {
+            let (src, start) = super::trace_source(&scene, beads);
+            let what = format!("beads = {beads}");
+            validate(&src, &what).unwrap_or_else(|e| panic!("{e}"));
+            assert!(src.lines().count() > start + scene.lines().count(), "{what}: the scene shader is missing");
+        }
+    }
 }

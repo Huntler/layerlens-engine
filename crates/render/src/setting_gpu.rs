@@ -6,12 +6,15 @@ use wgpu::util::DeviceExt;
 use crate::settings::{SceneError, SettingDef, TextureSource, generate};
 use crate::shaders;
 
-/// Bind group layouts shared by every trace pipeline.
+/// Bind group layouts shared by every trace pipeline. The print scene has two group-0 layouts: the voxel one
+/// (bindings 0–8) and the beads one, which adds the BVH and the bead table (9, 10).
 pub(crate) struct Layouts {
     pub layout0: wgpu::BindGroupLayout,
+    pub layout0_beads: wgpu::BindGroupLayout,
     pub layout1: wgpu::BindGroupLayout,
     pub layout2: wgpu::BindGroupLayout,
     pub trace_pl: wgpu::PipelineLayout,
+    pub trace_pl_beads: wgpu::PipelineLayout,
 }
 
 fn storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -36,6 +39,8 @@ impl Layouts {
     pub fn new(device: &wgpu::Device) -> Layouts {
         let e0: Vec<wgpu::BindGroupLayoutEntry> = (0..9).map(|i| storage(i, true)).collect();
         let layout0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ll print"), entries: &e0 });
+        let eb: Vec<wgpu::BindGroupLayoutEntry> = (0..11).map(|i| storage(i, true)).collect();
+        let layout0_beads = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ll print (beads)"), entries: &eb });
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ll view"),
             entries: &[uniform(0), storage(1, false), storage(2, false), storage(3, false)],
@@ -60,12 +65,16 @@ impl Layouts {
         });
         e2.push(uniform(5));
         let layout2 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ll scene resources"), entries: &e2 });
-        let trace_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ll trace"),
-            bind_group_layouts: &[Some(&layout0), Some(&layout1), Some(&layout2)],
-            immediate_size: 0,
-        });
-        Layouts { layout0, layout1, layout2, trace_pl }
+        let pipeline = |label: &'static str, g0: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(g0), Some(&layout1), Some(&layout2)],
+                immediate_size: 0,
+            })
+        };
+        let trace_pl = pipeline("ll trace", &layout0);
+        let trace_pl_beads = pipeline("ll trace (beads)", &layout0_beads);
+        Layouts { layout0, layout0_beads, layout1, layout2, trace_pl, trace_pl_beads }
     }
 }
 
@@ -119,16 +128,16 @@ fn texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, srgb: boo
 }
 
 /// Compiles the trace pipeline and uploads the resources of a scene definition.
-pub(crate) fn build(device: &wgpu::Device, queue: &wgpu::Queue, layouts: &Layouts, def: &SettingDef) -> Result<SettingGpu, SceneError> {
+pub(crate) fn build(device: &wgpu::Device, queue: &wgpu::Queue, layouts: &Layouts, def: &SettingDef, beads: bool) -> Result<SettingGpu, SceneError> {
     let id = def.id.clone();
-    let (source, scene_start) = shaders::trace_source(&def.wgsl);
+    let (source, scene_start) = shaders::trace_source(&def.wgsl, beads);
     let scene_lines = def.wgsl.lines().count();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module =
         device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ll trace"), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let trace = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("trace_main"),
-        layout: Some(&layouts.trace_pl),
+        layout: Some(if beads { &layouts.trace_pl_beads } else { &layouts.trace_pl }),
         module: &module,
         entry_point: Some("trace_main"),
         compilation_options: Default::default(),
@@ -195,7 +204,7 @@ pub(crate) fn build(device: &wgpu::Device, queue: &wgpu::Queue, layouts: &Layout
 /// Compiles a scene definition on `device` and reports shader or resource errors (line numbers relative to
 /// `scene.wgsl`). This is what `layerlens scenes` runs to validate scene folders.
 pub fn compile_setting(device: &wgpu::Device, queue: &wgpu::Queue, def: &SettingDef) -> Result<(), SceneError> {
-    build(device, queue, &Layouts::new(device), def).map(|_| ())
+    build(device, queue, &Layouts::new(device), def, false).map(|_| ())
 }
 
 #[cfg(test)]

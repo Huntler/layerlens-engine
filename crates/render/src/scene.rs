@@ -115,6 +115,8 @@ pub(crate) struct Inner {
     pub version: AtomicU64,
     pub pipes: Pipelines,
     pub group0: wgpu::BindGroup,
+    /// Whether the scene prints beads (its group 0 carries the BVH and the bead table).
+    pub beads: bool,
     mats: wgpu::Buffer,
     setting_gpu: Mutex<Option<Arc<SettingGpu>>>,
     setting_error: RwLock<Option<SceneError>>,
@@ -290,6 +292,39 @@ impl Scene {
 
     /// Like [`Scene::new`], sharing the volume (kept for picking).
     pub fn from_arc(device: &wgpu::Device, queue: &wgpu::Queue, volume: Arc<Volume>, filaments: &[Filament], setting: Setting) -> Scene {
+        Scene::build(device, queue, volume, None, filaments, setting)
+    }
+
+    /// Like [`Scene::from_arc`], tracing the beads of `bvh` instead of the volume. The volume stays (translucency and
+    /// picking); a beads buffer that does not fit a binding falls back to the voxel scene.
+    pub fn with_beads(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        volume: Arc<Volume>,
+        bvh: &layerlens_beads::Bvh,
+        filaments: &[Filament],
+        setting: Setting,
+    ) -> Scene {
+        let fits = |words: usize, what: &str| {
+            let bytes = words * std::mem::size_of::<u32>();
+            if bytes > device.limits().max_storage_buffer_binding_size as usize {
+                log::error!("the {what} need {bytes} bytes, over this GPU's binding limit; rendering voxels instead");
+                return false;
+            }
+            true
+        };
+        let use_beads = fits(bvh.nodes.len() * 20, "BVH nodes") && fits(bvh.beads.len() * 10, "bead table");
+        Scene::build(device, queue, volume, use_beads.then_some(bvh), filaments, setting)
+    }
+
+    fn build(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        volume: Arc<Volume>,
+        bvh: Option<&layerlens_beads::Bvh>,
+        filaments: &[Filament],
+        setting: Setting,
+    ) -> Scene {
         let v = &*volume;
         let pipes = Pipelines::new(device);
         let max_binding = device.limits().max_storage_buffer_binding_size;
@@ -326,6 +361,11 @@ impl Scene {
         let mut mat_data = material_bytes(filaments);
         mat_data.extend_from_slice(&wire_bytes(&v.wires));
         let mats = buf(device, "ll materials", &mat_data);
+        // The bead table and the BVH, bindings 9 and 10 of group 0.
+        let bead_bufs: Vec<wgpu::Buffer> = match bvh {
+            Some(b) => vec![buf(device, "ll bnodes", bytemuck::cast_slice(&b.nodes)), buf(device, "ll beads", bytemuck::cast_slice(&b.beads))],
+            None => Vec::new(),
+        };
         let (bounds, model_bounds) = voxel_bounds(v);
         let info = Info {
             origin: v.origin,
@@ -340,12 +380,15 @@ impl Scene {
             model_bounds,
             bounds,
         };
-        let group0 = make_group0(device, &pipes.layouts.layout0, &buffers, &mats);
+        let tail: Vec<(u32, &wgpu::Buffer)> = bead_bufs.iter().enumerate().map(|(i, b)| (9 + i as u32, b)).collect();
+        let layout0 = if tail.is_empty() { &pipes.layouts.layout0 } else { &pipes.layouts.layout0_beads };
+        let group0 = make_group0(device, layout0, &buffers, &mats, &tail);
         let scene = Scene(Arc::new(Inner {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             version: AtomicU64::new(0),
             pipes,
             group0,
+            beads: !tail.is_empty(),
             mats,
             setting_gpu: Mutex::new(None),
             setting_error: RwLock::new(None),
@@ -369,7 +412,7 @@ impl Scene {
         {
             return Some(g.clone());
         }
-        let result = setting_gpu::build(device, queue, &self.0.pipes.layouts, &def);
+        let result = setting_gpu::build(device, queue, &self.0.pipes.layouts, &def, self.0.beads);
         let g = match result {
             Ok(g) => {
                 if let Ok(mut e) = self.0.setting_error.write() {
@@ -386,7 +429,7 @@ impl Scene {
                 if let Some(g) = cur.as_ref() {
                     return Some(g.clone());
                 }
-                setting_gpu::build(device, queue, &self.0.pipes.layouts, &crate::Setting::studio().def).ok()?
+                setting_gpu::build(device, queue, &self.0.pipes.layouts, &crate::Setting::studio().def, self.0.beads).ok()?
             }
         };
         let g = Arc::new(g);
@@ -505,10 +548,17 @@ impl Scene {
     }
 }
 
-fn make_group0(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffers: &[wgpu::Buffer], mats: &wgpu::Buffer) -> wgpu::BindGroup {
+fn make_group0(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffers: &[wgpu::Buffer],
+    mats: &wgpu::Buffer,
+    tail: &[(u32, &wgpu::Buffer)],
+) -> wgpu::BindGroup {
     let mut entries: Vec<wgpu::BindGroupEntry> =
         buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
     entries.push(wgpu::BindGroupEntry { binding: 8, resource: mats.as_entire_binding() });
+    entries.extend(tail.iter().map(|&(b, x)| wgpu::BindGroupEntry { binding: b, resource: x.as_entire_binding() }));
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ll scene"), layout, entries: &entries })
 }
 

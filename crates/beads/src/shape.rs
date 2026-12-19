@@ -84,6 +84,23 @@ impl Frame {
         let e = l.edges();
         (e[0] * e[0] + e[1] * e[1]).sqrt() - l.radius()
     }
+
+    /// [`Frame::sdf`] and its slope when the point moves along `rd`.
+    fn sdf_slope(&self, p: [f32; 3], rd: [f32; 3]) -> (f32, f32) {
+        let l = self.at(p);
+        let e = l.edges();
+        let len = (e[0] * e[0] + e[1] * e[1]).sqrt();
+        let (ru, rn) = (rd[0] * self.u[0] + rd[1] * self.u[1], rd[0] * self.n[0] + rd[1] * self.n[1]);
+        // Between the ends the sizes change with the position along the line.
+        let on_line = l.past == 0.0 && self.len >= FLAT;
+        let ds = if on_line { ru / self.len } else { 0.0 };
+        let (w, h, zc) = (0.5 * ds * (self.w1 - self.w0), 0.5 * ds * (self.h1 - self.h0), ds * (self.z1 - self.z0));
+        let r = if l.w < l.h { w } else { h };
+        let d2 = (l.past * l.past + l.across * l.across).sqrt().max(1e-12);
+        let ex = (l.past * ru + l.across * rn) / d2 - (w - r);
+        let ez = if l.pz >= l.zc { rd[2] - zc } else { zc - rd[2] } - (h - r);
+        (len - l.radius(), (e[0] * ex + e[1] * ez) / len.max(1e-12) - r)
+    }
 }
 
 impl Local {
@@ -120,9 +137,10 @@ pub fn bead_normal(bead: &Bead, p: [f32; 3]) -> [f32; 3] {
     if len > 1e-12 { [v[0] / len, v[1] / len, v[2] / len] } else { [f.n[0], f.n[1], 0.0] }
 }
 
-/// Sphere-tracing steps and the distance that counts as "on the surface".
-const STEPS: u32 = 32;
+/// Newton steps, the distance that counts as "on the surface", and the one that still does after the last step.
+const STEPS: u32 = 12;
 const EPS: f32 = 2e-4;
+const EPS_LAST: f32 = 1e-3;
 
 /// First hit of the ray `ro + rd * t` (a unit direction) on the bead, its distance, or `None`. `t` stays within
 /// `[tmin, tmax]`; a ray that starts inside the bead returns `tmin`.
@@ -134,30 +152,34 @@ pub fn bead_hit(bead: &Bead, ro: [f32; 3], rd: [f32; 3], tmin: f32, tmax: f32) -
     if t > exit {
         return None;
     }
-    // The ends may differ in size, so the distance field is not 1-Lipschitz.
-    let guard = if f.len < FLAT { 1.0 } else { 1.0 + (f.w1 - f.w0).abs() / f.len + (f.h1 - f.h0).abs() / f.len + (f.z1 - f.z0).abs() / f.len };
+    // The shape is convex (but for a little taper), and so is the distance along the ray: Newton steps from outside
+    // never pass the surface, and once the distance grows there is nothing more to hit.
+    let mut d = f32::MAX;
     for _ in 0..STEPS {
-        let p = [ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t];
-        let d = f.sdf(p);
+        let slope;
+        (d, slope) = f.sdf_slope([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t], rd);
         if d < EPS {
             return Some(t);
         }
-        t += d / guard;
+        if slope > -1e-5 {
+            return None;
+        }
+        t -= d / slope;
         if t > exit {
-            break;
+            return None;
         }
     }
-    None
+    (d < EPS_LAST).then_some(t)
 }
 
-/// Ray against the bead's bounding box in the local frame, as `(entry, exit)` or `None` when the box is missed.
+/// Ray against the bead's bounding box in the local frame (with z from the start of the centre line too), as `(entry, exit)` or `None` when the box is missed.
 fn slab(f: &Frame, ro: [f32; 3], rd: [f32; 3]) -> Option<(f32, f32)> {
     let d = [ro[0] - f.a[0], ro[1] - f.a[1], ro[2] - f.a[2]];
     let o = [d[0] * f.u[0] + d[1] * f.u[1], d[0] * f.n[0] + d[1] * f.n[1], d[2]];
     let r = [rd[0] * f.u[0] + rd[1] * f.u[1], rd[0] * f.n[0] + rd[1] * f.n[1], rd[2]];
     let w = f.w0.max(f.w1) * 0.5;
     let h = f.h0.max(f.h1) * 0.5;
-    let bounds = [[-w, f.len + w], [-w, w], [f.z0.min(f.z1) - h, f.z0.max(f.z1) + h]];
+    let bounds = [[-w, f.len + w], [-w, w], [(f.z1 - f.z0).min(0.0) - h, (f.z1 - f.z0).max(0.0) + h]];
     let mut enter = f32::MIN;
     let mut exit = f32::MAX;
     for i in 0..3 {

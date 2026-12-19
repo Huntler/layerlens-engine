@@ -1,6 +1,6 @@
 //! The tree contains every bead once, and tracing it finds what testing every bead finds.
 
-use layerlens_beads::{Bead, BeadPrint, BuildOptions, Bvh, GpuNode, bead_hit, build, nominal, trace};
+use layerlens_beads::{Bead, BeadPrint, BuildOptions, Bvh, GpuNode, bead_hit, bead_sdf, build, nominal, trace};
 use layerlens_gcode::{Cancel, Options, read_bytes, synth};
 
 fn print() -> BeadPrint {
@@ -57,6 +57,31 @@ fn trace_matches_brute_force() {
         }
         assert!(hits > 800, "{hits}");
     }
+}
+
+/// `bead_hit` against small steps along the ray that only use the distance function, for beads well above the plate.
+#[test]
+fn hits_match_the_distance_function() {
+    let p = print();
+    let mut r = Rand(3);
+    let mut hits = 0;
+    for (i, (_, rd)) in rays().into_iter().enumerate() {
+        let b = &p.beads[(i * 37 + 11) % p.beads.len()];
+        let f = r.next();
+        let ro = [0, 1, 2].map(|k| b.a[k] + (b.b[k] - b.a[k]) * f + 0.4 * (r.next() - 0.5) - 2.0 * rd[k]);
+        let d = |t: f32| bead_sdf(b, [0, 1, 2].map(|k| ro[k] + rd[k] * t));
+        let walked = (0..8000).map(|k| k as f32 * 5e-4).find(|&t| d(t) < 0.0);
+        let got = bead_hit(b, ro, rd, 0.0, 4.0);
+        if let Some(t) = walked {
+            let got = got.unwrap_or_else(|| panic!("missed a bead at z {}", b.a[2]));
+            // A grazing ray comes within the tolerance a little before it goes in.
+            assert!(got <= t + 1e-3 && d(got) < 3e-4, "{got} {t}");
+            hits += 1;
+        } else if let Some(t) = got {
+            assert!(d(t) < 3e-4);
+        }
+    }
+    assert!(hits > 500, "{hits}");
 }
 
 fn byte(n: &GpuNode, at: usize, s: usize) -> u32 {

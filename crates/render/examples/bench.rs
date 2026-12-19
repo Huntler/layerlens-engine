@@ -1,10 +1,14 @@
-//! Fixed benchmark scenes from both apps: `bench [name filter] [--runs N] [--spp N] [--adaptive] [--save DIR] [--compare DIR]`.
+//! Fixed benchmark scenes from both apps: `bench [name filter] [--runs N] [--spp N] [--adaptive] [--beads]
+//! [--group N] [--save DIR] [--compare DIR]`.
 //!
 //! Times a 1440² still and quick preview frames for each scene and prints the medians. `--save` keeps the stills as
-//! reference images, `--compare` reports how far they are from saved ones. Run it on an idle GPU.
+//! reference images, `--compare` reports how far they are from saved ones. `--beads` traces extruded beads instead of
+//! voxels (`--group N` sets the layers per BVH group); the saved file names stay the same. Run it on an idle GPU.
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
+use layerlens_beads as beads;
 use layerlens_gcode as gcode;
 use layerlens_heightgrid::{HeightGrid, toolpaths};
 use layerlens_optics as optics;
@@ -55,6 +59,27 @@ fn bookmark() -> Print {
     (toolpaths(&grid), filaments.to_vec(), voxel::Resolution::Custom(cell / 2.0), setting)
 }
 
+/// The same scene tracing the beads of `paths`: the tree, the upload, and one line of numbers for the report.
+fn bead_scene(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    volume: voxel::Volume,
+    paths: &gcode::Toolpaths,
+    filaments: &[optics::Filament],
+    setting: render::Setting,
+    group: u32,
+) -> (render::Scene, String) {
+    let t = Instant::now();
+    let print = beads::nominal(paths);
+    let opts = beads::BuildOptions { group_layers: group, ..Default::default() };
+    let bvh = beads::build(&print, &opts, &gcode::Cancel::new()).expect("bead tree");
+    let build_ms = t.elapsed().as_secs_f64() * 1000.0;
+    // The volume stays in the scene for translucency; the beads move into it.
+    let scene = render::Scene::with_beads(device, queue, Arc::new(volume), &bvh, filaments, setting);
+    let mb = ((bvh.beads.len() * std::mem::size_of::<beads::GpuBead>() + bvh.nodes.len() * std::mem::size_of::<beads::GpuNode>()) as f64) / 1e6;
+    (scene, format!("{} beads, {} nodes, {mb:.1} MB, build {build_ms:.0} ms", print.beads.len(), bvh.nodes.len()))
+}
+
 fn median(mut ms: Vec<f64>) -> f64 {
     ms.sort_by(f64::total_cmp);
     ms[ms.len() / 2]
@@ -74,10 +99,18 @@ fn main() {
     let (runs, spp) = (number("--runs", 5).max(1), number("--spp", 64));
     let adaptive = args.iter().any(|a| a == "--adaptive");
     let (save, compare) = (value("--save").map(PathBuf::from), value("--compare").map(PathBuf::from));
+    let with_beads = args.iter().any(|a| a == "--beads");
+    let group = number("--group", beads::BuildOptions::default().group_layers).max(1);
 
     let (device, queue) = render::headless_device().expect("gpu");
     let info = device.adapter_info();
-    println!("{} ({:?}), {SIDE}x{SIDE}, {spp} samples{}, median of {runs}", info.name, info.backend, if adaptive { ", adaptive" } else { "" });
+    println!(
+        "{} ({:?}), {SIDE}x{SIDE}, {spp} samples{}, median of {runs}{}",
+        info.name,
+        info.backend,
+        if adaptive { ", adaptive" } else { "" },
+        if with_beads { format!(", beads in groups of {group} layers") } else { String::new() }
+    );
     let close = render::Camera { yaw: 0.3, pitch: 0.8, zoom: 2.5, pan: [0.0, 0.0] };
     type Case<'a> = (&'a str, &'a dyn Fn() -> Print, Option<render::Camera>);
     let cam = |yaw, pitch, zoom| Some(render::Camera { yaw, pitch, zoom, pan: [0.0, 0.0] });
@@ -97,7 +130,11 @@ fn main() {
         let (paths, filaments, resolution, setting) = print();
         let volume = voxel::build(&paths, resolution, &render::budget(&device), &(), &gcode::Cancel::new()).expect("voxels");
         let hero = render::Camera::hero_for(&setting.def);
-        let scene = render::Scene::new(&device, &queue, &volume, &filaments, setting);
+        let (scene, size) = if with_beads {
+            bead_scene(&device, &queue, volume, &paths, &filaments, setting, group)
+        } else {
+            (render::Scene::new(&device, &queue, &volume, &filaments, setting), String::new())
+        };
         let (camera, light) = (camera.unwrap_or(hero), render::Light::default());
         let still = |samples| {
             render::still(&device, &queue, &scene, &camera, &light, [SIDE; 2], render::Still { samples, denoise: true, adaptive }).expect("render")
@@ -115,7 +152,7 @@ fn main() {
                 device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             })
         });
-        println!("{name:20} still {still_ms:7.0} ms   quick frame {:5.2} ms", median(quick.collect()));
+        println!("{name:20} still {still_ms:7.0} ms   quick frame {:5.2} ms   {size}", median(quick.collect()));
 
         let image = image.expect("at least one run");
         let file = format!("{name}.png");
