@@ -152,15 +152,21 @@ pub fn bead_hit(bead: &Bead, ro: [f32; 3], rd: [f32; 3], tmin: f32, tmax: f32) -
     if t > exit {
         return None;
     }
-    // The shape is convex (but for a little taper), and so is the distance along the ray: Newton steps from outside
-    // never pass the surface, and once the distance grows there is nothing more to hit.
+    // Where the bead is convex, so is the distance along the ray: Newton steps from outside never pass the surface,
+    // and once the distance grows there is nothing more to hit. Where it tapers, a step can end inside. A hit there
+    // would lie in its own shadow, so the surface is then searched between that point and the last one outside.
     let mut d = f32::MAX;
+    let mut outside = None;
     for _ in 0..STEPS {
         let slope;
         (d, slope) = f.sdf_slope([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t], rd);
         if d < EPS {
-            return Some(t);
+            return Some(match outside {
+                Some(o) if d < -EPS => enter_between(&f, ro, rd, o, (t, d)),
+                _ => t,
+            });
         }
+        outside = Some((t, d));
         if slope > -1e-5 {
             return None;
         }
@@ -170,6 +176,19 @@ pub fn bead_hit(bead: &Bead, ro: [f32; 3], rd: [f32; 3], tmin: f32, tmax: f32) -
         }
     }
     (d < EPS_LAST).then_some(t)
+}
+
+/// Where the ray enters the bead, between a point outside and one inside (each its `t` and distance).
+fn enter_between(f: &Frame, ro: [f32; 3], rd: [f32; 3], mut out: (f32, f32), mut inside: (f32, f32)) -> f32 {
+    for _ in 0..STEPS {
+        let t = out.0 + (inside.0 - out.0) * out.1 / (out.1 - inside.1);
+        let d = f.sdf([ro[0] + rd[0] * t, ro[1] + rd[1] * t, ro[2] + rd[2] * t]);
+        if d.abs() < EPS {
+            return t;
+        }
+        if d > 0.0 { out = (t, d) } else { inside = (t, d) }
+    }
+    out.0
 }
 
 /// Ray against the bead's bounding box in the local frame (with z from the start of the centre line too), as `(entry, exit)` or `None` when the box is missed.

@@ -84,6 +84,27 @@ fn hits_match_the_distance_function() {
     assert!(hits > 500, "{hits}");
 }
 
+/// A bead that quickly gets wider is not convex; a hit must still lie on its surface, not under it.
+#[test]
+fn hits_on_a_tapered_bead_are_not_inside_it() {
+    let mut b = print().beads[0];
+    (b.a, b.b, b.width, b.height) = ([0.0, 0.0, 0.0], [0.32, 0.0, 0.0], [0.44, 0.55], [0.25, 0.25]);
+    let mut r = Rand(5);
+    let mut hits = 0;
+    for _ in 0..20_000 {
+        let (yaw, up) = (r.next() * std::f32::consts::TAU, 0.6 * (r.next() - 0.5));
+        let rd = [yaw.cos() * (1.0 - up * up).sqrt(), yaw.sin() * (1.0 - up * up).sqrt(), up];
+        let to = [r.next() * 0.9 - 0.3, r.next() * 0.6 - 0.3, r.next() * 0.25 - 0.125];
+        let ro = [0, 1, 2].map(|k| to[k] - 20.0 * rd[k]);
+        if let Some(t) = bead_hit(&b, ro, rd, 0.0, 1e3) {
+            let d = bead_sdf(&b, [0, 1, 2].map(|k| ro[k] + rd[k] * t));
+            assert!(d.abs() < 1e-3, "{d} {ro:?} {rd:?}");
+            hits += 1;
+        }
+    }
+    assert!(hits > 10_000, "{hits}");
+}
+
 fn byte(n: &GpuNode, at: usize, s: usize) -> u32 {
     n.0[at + s / 4] >> (8 * (s % 4)) & 255
 }

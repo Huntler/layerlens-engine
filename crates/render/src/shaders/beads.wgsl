@@ -145,6 +145,19 @@ fn frame_slab(f: Frame, ro: vec3<f32>, rd: vec3<f32>, out: ptr<function, vec2<f3
     return enter <= exit;
 }
 
+// Where the ray enters the bead, between a point outside and one inside (each its t and distance).
+fn enter_between(f: Frame, p0: vec3<f32>, rd: vec3<f32>, from_out: vec2<f32>, from_in: vec2<f32>) -> f32 {
+    var a = from_out;
+    var b = from_in;
+    for (var k = 0u; k < BEAD_STEPS; k++) {
+        let t = a.x + (b.x - a.x) * a.y / (a.y - b.y);
+        let d = frame_sdf_slope(f, p0 + rd * t, rd).x;
+        if abs(d) < BEAD_EPS { return t; }
+        if d > 0.0 { a = vec2<f32>(t, d); } else { b = vec2<f32>(t, d); }
+    }
+    return a.x;
+}
+
 // First hit of the ray ro + rd · t (rd unit) on bead i within [0, tmax], its distance from ro, or BEAD_MISS. The
 // search starts at the slab entry so f32 keeps precision when the ray comes from far away.
 fn bead_hit(i: u32, ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> f32 {
@@ -158,13 +171,19 @@ fn bead_hit(i: u32, ro: vec3<f32>, rd: vec3<f32>, tmax: f32) -> f32 {
     var t = t0 - enter;
     let tend = exit - enter;
     let p0 = ro + rd * enter;
-    // The shape is convex (but for a little taper), and so is the distance along the ray: Newton steps from outside
-    // never pass the surface, and once the distance grows there is nothing more to hit.
+    // Where the bead is convex, so is the distance along the ray: Newton steps from outside never pass the surface,
+    // and once the distance grows there is nothing more to hit. Where it tapers, a step can end inside. A hit there
+    // would lie in its own shadow, so the surface is then searched between that point and the last one outside.
     var d = 1e9;
+    var outside = vec2<f32>(0.0, 0.0);
     for (var k = 0u; k < BEAD_STEPS; k++) {
         let ds = frame_sdf_slope(f, p0 + rd * t, rd);
         d = ds.x;
-        if d < BEAD_EPS { return enter + t; }
+        if d < BEAD_EPS {
+            if d < -BEAD_EPS && k > 0u { t = enter_between(f, p0, rd, outside, vec2<f32>(t, d)); }
+            return enter + t;
+        }
+        outside = vec2<f32>(t, d);
         if ds.y > -1e-5 { return BEAD_MISS; }
         t -= d / ds.y;
         if t > tend { return BEAD_MISS; }
