@@ -7,6 +7,9 @@
 //! Also the [`Progress`] and [`Cancel`] types shared by the long-running stages.
 #![deny(missing_docs)]
 
+mod motion;
+pub use motion::{JunctionKind, MachineState, Motion, Move, move_flags};
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -359,6 +362,9 @@ pub struct Toolpaths {
     pub model_bounds: Bounds,
     /// Parse report.
     pub report: Report,
+    /// Every move in print order with the machine state in effect, present only when the parser's motion log
+    /// was on. Machine axes: [`Toolpaths::rotate_z`] does not touch the log.
+    pub motion: Option<Arc<Motion>>,
 }
 
 impl Toolpaths {
@@ -384,7 +390,8 @@ impl Toolpaths {
     }
     /// Rotates the whole print (segments and travels) about the vertical axis through the centre of
     /// [`Toolpaths::model_bounds`], by `angle_rad` radians (positive = counter-clockwise seen from above), and
-    /// updates the bounds. Layer heights and print order are unchanged.
+    /// updates the bounds. Layer heights and print order are unchanged. Only the segments and travels are
+    /// rotated; [`Toolpaths::motion`], if present, stays in machine axes.
     pub fn rotate_z(&mut self, angle_rad: f32) {
         if !angle_rad.is_finite() || angle_rad.rem_euclid(std::f32::consts::TAU) == 0.0 || self.model_bounds.is_empty() {
             return;

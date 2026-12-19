@@ -108,6 +108,7 @@ fn a_line_looks_the_same_in_both_directions() {
             bounds: Bounds::EMPTY,
             model_bounds: Bounds::EMPTY,
             report: Report::default(),
+            motion: None,
         };
         p.update_bounds();
         voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build")

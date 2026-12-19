@@ -17,11 +17,40 @@ pub(crate) const PJ: usize = 6;
 pub(crate) const PR: usize = 7;
 
 /// Parameters of a motion-like command: a presence mask and values.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Params {
     pub mask: u8,
     pub v: [f64; 8],
 }
+
+/// M204 parameters in mm/s²: S sets both print and travel; P print, T travel, R retract.
+/// Bit k of `mask` is set when value k was given.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Accel {
+    pub mask: u8,
+    pub s: f32,
+    pub p: f32,
+    pub t: f32,
+    pub r: f32,
+}
+
+/// Klipper `SET_VELOCITY_LIMIT` parameters. Bit k of `mask` is set when value k was given
+/// (1 = ACCEL, 2 = SQUARE_CORNER_VELOCITY, 4 = VELOCITY).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct VelLimit {
+    pub mask: u8,
+    pub accel: f32,
+    pub junction: f32,
+    pub velocity: f32,
+}
+
+/// Slots kept for M201/M203 (X Y Z E) and, for M205, additionally J (the junction deviation).
+const SLOTS_XYZE: u8 = (1 << PX) | (1 << PY) | (1 << PZ) | (1 << PE);
+const SLOTS_XYZEJ: u8 = SLOTS_XYZE | (1 << PJ);
+/// The T parameter of M104/M109 was absent: the temperature applies to the current tool.
+const NO_TOOL: u8 = 255;
+/// Klipper machine setting, whole word, case-insensitive.
+const VEL_LIMIT_WORD: &[u8] = b"SET_VELOCITY_LIMIT";
 
 impl Params {
     pub fn has(&self, i: usize) -> bool {
@@ -40,7 +69,7 @@ pub(crate) enum FeatTag {
     Custom,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Cmd {
     /// G0/G1 (code 1) or G2/G3 arcs (code 2 = CW, 3 = CCW).
     Move(u8, Params),
@@ -58,6 +87,35 @@ pub(crate) enum Cmd {
     Feature(FeatTag),
     WipeStart,
     WipeEnd,
+    // Motion-log commands, only emitted with `Options::motion_log`. The interpreter ignores them for now.
+    /// G4: the machine waits this many seconds (P was milliseconds, S seconds; no parameter: 0).
+    Wait(f32),
+    /// M400 or G28: the machine stops before the next move.
+    Sync,
+    /// G28 or G92 with X/Y/Z: the position was redefined or homed; the next move is not a travel.
+    Jump,
+    /// M204: acceleration limits.
+    Accel(Accel),
+    /// M205: X Y Z E jerk, J junction deviation.
+    Jerk(Params),
+    /// M201: maximum accelerations X Y Z E, mm/s².
+    MaxAccel(Params),
+    /// M203: maximum speeds X Y Z E, mm/s (never mm/min, whatever the flavour says).
+    MaxSpeed(Params),
+    /// Klipper SET_VELOCITY_LIMIT.
+    VelLimit(VelLimit),
+    /// M106/M107: the part cooling fan, 0…1 (M107 = off).
+    Fan(f32),
+    /// M104/M109: nozzle temperature in °C; the tool, or `NO_TOOL` when T was absent.
+    NozzleTemp(f32, u8),
+    /// M140/M190: bed temperature in °C.
+    BedTemp(f32),
+    /// M141/M191: chamber temperature in °C.
+    ChamberTemp(f32),
+    /// M220: feed scale in percent (100 = normal).
+    FeedScale(f32),
+    /// G10/G11: firmware retraction (true = retract); the length comes from the header.
+    FwRetract(bool),
 }
 
 pub(crate) struct Lexed {
@@ -79,7 +137,7 @@ struct ChunkOut {
     has_layer_markers: bool,
 }
 
-pub(crate) fn lex_parallel(bytes: &[u8], progress: &dyn Progress, cancel: &Cancel) -> Result<Lexed, Error> {
+pub(crate) fn lex_parallel(bytes: &[u8], motion_log: bool, progress: &dyn Progress, cancel: &Cancel) -> Result<Lexed, Error> {
     let threads = rayon::current_num_threads().max(1);
     let target = (bytes.len() / (threads * 8)).max(1 << 16);
     let mut ranges = Vec::new();
@@ -101,7 +159,7 @@ pub(crate) fn lex_parallel(bytes: &[u8], progress: &dyn Progress, cancel: &Cance
             if cancel.is_cancelled() {
                 return None;
             }
-            let out = lex_chunk(&bytes[s..e], i == 0);
+            let out = lex_chunk(&bytes[s..e], i == 0, motion_log);
             let d = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             progress.report("PARSING", 0.6 * d as f32 / n as f32);
             Some(out)
@@ -152,7 +210,7 @@ fn detect_flavour(head: &[u8]) -> Flavour {
     }
 }
 
-fn lex_chunk(bytes: &[u8], first: bool) -> ChunkOut {
+fn lex_chunk(bytes: &[u8], first: bool, motion_log: bool) -> ChunkOut {
     let mut out = ChunkOut {
         cmds: Vec::with_capacity(bytes.len() / 24),
         meta: Vec::new(),
@@ -178,7 +236,7 @@ fn lex_chunk(bytes: &[u8], first: bool) -> ChunkOut {
         }
         if !code.is_empty() {
             in_header = false;
-            lex_code(code, &mut out);
+            lex_code(code, &mut out, motion_log);
         }
     }
     out
@@ -289,7 +347,15 @@ pub(crate) fn map_feature(name: &str) -> Option<FeatTag> {
     Some(FeatTag::Known(f))
 }
 
-fn lex_code(code: &[u8], out: &mut ChunkOut) {
+fn lex_code(code: &[u8], out: &mut ChunkOut, motion_log: bool) {
+    // Klipper machine settings are words, not G/M codes. Recognised either way so that the unknown-command
+    // counts do not depend on the log; the command itself is only emitted with the log on.
+    if is_whole_word(code, VEL_LIMIT_WORD) {
+        if motion_log {
+            out.cmds.push(Cmd::VelLimit(parse_vel_limit(&code[VEL_LIMIT_WORD.len()..])));
+        }
+        return;
+    }
     let letter = code[0].to_ascii_uppercase();
     let mut i = 1;
     let (major, minor, ni) = parse_code_number(code, i);
@@ -305,15 +371,26 @@ fn lex_code(code: &[u8], out: &mut ChunkOut) {
         (b'G', 3, 0) => Cmd::Move(3, params(i)),
         (b'G', 90, 0) => Cmd::AbsAll,
         (b'G', 91, 0) => Cmd::RelAll,
-        (b'G', 92, 0) => Cmd::SetPos(params(i)),
+        (b'G', 92, 0) => {
+            let p = params(i);
+            if motion_log && (p.has(PX) || p.has(PY) || p.has(PZ)) {
+                // The position was redefined: the next logged move is a jump, not a travel.
+                out.cmds.push(Cmd::Jump);
+            }
+            Cmd::SetPos(p)
+        }
         (b'M', 82, 0) => Cmd::AbsE,
         (b'M', 83, 0) => Cmd::RelE,
         (b'M', 600, 0) => Cmd::ColourChange,
         (b'T', n, 0) => Cmd::Tool(n),
         // Known, harmless, or handled through their effects: firmware retraction, AMS blocks, temperatures, fans,
-        // motion settings, waits, homing, levelling, progress.
+        // motion settings, waits, homing, levelling, progress. With the motion log on, the ones the log needs
+        // become commands; the rest stay ignored either way.
         (b'G', 4 | 10 | 11 | 17 | 21 | 28 | 29 | 80, _)
-        | (b'M', 73 | 104 | 105 | 106 | 107 | 109 | 140 | 190 | 201 | 203 | 204 | 205 | 220 | 221 | 400 | 620 | 621 | 84 | 900, _) => {
+        | (b'M', 73 | 104 | 105 | 106 | 107 | 109 | 140 | 141 | 190 | 191 | 201 | 203 | 204 | 205 | 220 | 221 | 400 | 620 | 621 | 84 | 900, _) => {
+            if motion_log {
+                log_machine_command(letter, major, &code[i..], out);
+            }
             return;
         }
         _ => {
@@ -322,6 +399,168 @@ fn lex_code(code: &[u8], out: &mut ChunkOut) {
         }
     };
     out.cmds.push(cmd);
+}
+
+/// Whether `code` starts with the whole word `w`, case-insensitively (a word boundary must follow).
+fn is_whole_word(code: &[u8], w: &[u8]) -> bool {
+    code.len() >= w.len() && code[..w.len()].eq_ignore_ascii_case(w) && (code.len() == w.len() || code[w.len()].is_ascii_whitespace())
+}
+
+/// Parses `letter value` pairs for up to 4 given letters (upper-case, in order). Returns a presence mask
+/// (bit k = letter k was given) and one value per letter. Only numbers directly after the letters count.
+fn letter_vals(s: &[u8], letters: &[u8]) -> (u8, [f32; 4]) {
+    let mut mask = 0u8;
+    let mut v = [0.0f32; 4];
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i].to_ascii_uppercase();
+        i += 1;
+        let Some(k) = letters.iter().position(|&l| l == c) else {
+            continue;
+        };
+        let st = i;
+        while i < s.len() && (s[i].is_ascii_digit() || matches!(s[i], b'.' | b'-' | b'+')) {
+            i += 1;
+        }
+        if let Some(x) = parse_num(&s[st..i]) {
+            mask |= 1 << k;
+            v[k] = x as f32;
+        }
+    }
+    (mask, v)
+}
+
+/// Klipper `SET_VELOCITY_LIMIT ACCEL= SQUARE_CORNER_VELOCITY= VELOCITY=`; unknown words are skipped.
+fn parse_vel_limit(s: &[u8]) -> VelLimit {
+    let mut out = VelLimit::default();
+    for tok in s.split(|&b| b.is_ascii_whitespace()) {
+        let Some(eq) = tok.iter().position(|&b| b == b'=') else {
+            continue;
+        };
+        let Some(v) = parse_num(&tok[eq + 1..]) else {
+            continue;
+        };
+        let key = &tok[..eq];
+        if key.eq_ignore_ascii_case(b"ACCEL") {
+            out.mask |= 1;
+            out.accel = v as f32;
+        } else if key.eq_ignore_ascii_case(b"SQUARE_CORNER_VELOCITY") {
+            out.mask |= 2;
+            out.junction = v as f32;
+        } else if key.eq_ignore_ascii_case(b"VELOCITY") {
+            out.mask |= 4;
+            out.velocity = v as f32;
+        }
+    }
+    out
+}
+
+/// Drops the parameter slots the command does not use.
+fn keep_slots(p: Params, keep: u8) -> Params {
+    Params { mask: p.mask & keep, ..p }
+}
+
+/// M106/M107: whether the P parameter (if any) selects the part fan (absent, 0 or 1).
+fn part_fan(s: &[u8]) -> bool {
+    let (mask, v) = letter_vals(s, b"P");
+    mask == 0 || v[0] <= 1.0
+}
+
+/// Turns the machine-setting commands of the ignored list into motion-log commands. Everything else in that
+/// list has no effect on the log. Only numbers directly after the listed letters count as parameters.
+fn log_machine_command(letter: u8, major: u32, rest: &[u8], out: &mut ChunkOut) {
+    match (letter, major) {
+        (b'G', 4) => {
+            // P is milliseconds, S is seconds; without a parameter the wait never ends (logged as 0 s).
+            let (mask, v) = letter_vals(rest, b"PS");
+            let s = if mask & 1 != 0 {
+                v[0] / 1000.0
+            } else if mask & 2 != 0 {
+                v[1]
+            } else {
+                0.0
+            };
+            out.cmds.push(Cmd::Wait(s));
+        }
+        (b'G', 10 | 11) => {
+            // Firmware retraction (G10 in, G11 out); any other parameter means something else: skip.
+            if parse_params(rest).mask == 0 {
+                out.cmds.push(Cmd::FwRetract(major == 10));
+            }
+        }
+        (b'G', 28) => {
+            // Homed axes go to 0 unless unknown; keep it simple: the next move jumps and syncs.
+            out.cmds.push(Cmd::Jump);
+            out.cmds.push(Cmd::Sync);
+        }
+        (b'M', 104 | 109) => {
+            // T is optional and may name another tool; the interpreter decides whether to ignore it.
+            let (mask, v) = letter_vals(rest, b"ST");
+            if mask & 1 != 0 {
+                let tool = if mask & 2 != 0 { v[1].clamp(0.0, 255.0) as u8 } else { NO_TOOL };
+                out.cmds.push(Cmd::NozzleTemp(v[0], tool));
+            }
+        }
+        (b'M', 106) => {
+            if part_fan(rest) {
+                let (mask, v) = letter_vals(rest, b"S");
+                if mask & 1 != 0 {
+                    out.cmds.push(Cmd::Fan((v[0] / 255.0).clamp(0.0, 1.0)));
+                }
+            }
+        }
+        (b'M', 107) => {
+            if part_fan(rest) {
+                out.cmds.push(Cmd::Fan(0.0));
+            }
+        }
+        (b'M', 140 | 190) => {
+            let (mask, v) = letter_vals(rest, b"S");
+            if mask & 1 != 0 {
+                out.cmds.push(Cmd::BedTemp(v[0]));
+            }
+        }
+        (b'M', 141 | 191) => {
+            let (mask, v) = letter_vals(rest, b"S");
+            if mask & 1 != 0 {
+                out.cmds.push(Cmd::ChamberTemp(v[0]));
+            }
+        }
+        (b'M', 204) => {
+            // S sets both print and travel; P print, T travel, R retract.
+            let (mask, v) = letter_vals(rest, b"SPTR");
+            if mask != 0 {
+                out.cmds.push(Cmd::Accel(Accel { mask, s: v[0], p: v[1], t: v[2], r: v[3] }));
+            }
+        }
+        (b'M', 205) => {
+            let p = keep_slots(parse_params(rest), SLOTS_XYZEJ);
+            if p.mask != 0 {
+                out.cmds.push(Cmd::Jerk(p));
+            }
+        }
+        (b'M', 201) => {
+            let p = keep_slots(parse_params(rest), SLOTS_XYZE);
+            if p.mask != 0 {
+                out.cmds.push(Cmd::MaxAccel(p));
+            }
+        }
+        (b'M', 203) => {
+            let p = keep_slots(parse_params(rest), SLOTS_XYZE);
+            if p.mask != 0 {
+                out.cmds.push(Cmd::MaxSpeed(p));
+            }
+        }
+        (b'M', 220) => {
+            // S is the feed percentage (100 = normal speed).
+            let (mask, v) = letter_vals(rest, b"S");
+            if mask & 1 != 0 {
+                out.cmds.push(Cmd::FeedScale(v[0]));
+            }
+        }
+        (b'M', 400) => out.cmds.push(Cmd::Sync),
+        _ => {}
+    }
 }
 
 fn count_unknown(code: &[u8], out: &mut ChunkOut) {
@@ -453,5 +692,131 @@ mod tests {
         assert_eq!(p.get(PY), Some(-2.0));
         assert_eq!(p.get(PE), Some(0.04));
         assert_eq!(p.get(PZ), None);
+    }
+
+    fn lex(s: &str, motion_log: bool) -> Vec<Cmd> {
+        lex_chunk(s.as_bytes(), true, motion_log).cmds
+    }
+
+    #[test]
+    fn cmd_does_not_grow() {
+        // The motion-log variants must fit into the largest variant the lexer had before them.
+        assert_eq!(std::mem::size_of::<Cmd>(), std::mem::size_of::<(u8, Params)>());
+    }
+
+    #[test]
+    fn wait_sync_jump() {
+        assert_eq!(lex("G4 P500", true), vec![Cmd::Wait(0.5)]);
+        assert_eq!(lex("G4 S2.5", true), vec![Cmd::Wait(2.5)]);
+        assert_eq!(lex("G4", true), vec![Cmd::Wait(0.0)]);
+        assert_eq!(lex("M400", true), vec![Cmd::Sync]);
+        assert_eq!(lex("G28", true), vec![Cmd::Jump, Cmd::Sync]);
+        assert_eq!(lex("G92 X0 Y0 Z0", true), vec![Cmd::Jump, Cmd::SetPos(Params { mask: (1 << PX) | (1 << PY) | (1 << PZ), v: [0.0; 8] })]);
+        assert_eq!(lex("G92 E0", true), vec![Cmd::SetPos(Params { mask: 1 << PE, v: [0.0; 8] })]);
+        // With the log off, G92 stays what it always was: a SetPos, nothing more.
+        assert_eq!(lex("G92 X0", false), vec![Cmd::SetPos(Params { mask: 1 << PX, v: [0.0; 8] })]);
+    }
+
+    #[test]
+    fn accel_m204() {
+        assert_eq!(lex("M204 S5000", true), vec![Cmd::Accel(Accel { mask: 1, s: 5000.0, ..Default::default() })]);
+        let cmds = lex("M204 P800 T1200 R400", true);
+        assert_eq!(cmds.len(), 1);
+        match cmds[0] {
+            Cmd::Accel(a) => assert_eq!((a.mask, a.s, a.p, a.t, a.r), (2 | 4 | 8, 0.0, 800.0, 1200.0, 400.0)),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(lex("M204", true), vec![]);
+    }
+
+    #[test]
+    fn jerk_max_acc_max_speed() {
+        let cmds = lex("M205 X8 Y8 Z0.4 E1 J0.02 F9", true);
+        assert_eq!(cmds.len(), 1);
+        match cmds[0] {
+            Cmd::Jerk(p) => {
+                assert_eq!(p.get(PX), Some(8.0));
+                assert_eq!(p.get(PJ), Some(0.02));
+                assert!(!p.has(PF), "F is not a jerk parameter");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match lex("M201 X9000 Y9000 Z400 E5000", true)[0] {
+            Cmd::MaxAccel(p) => {
+                assert_eq!(p.get(PZ), Some(400.0));
+                assert_eq!(p.get(PE), Some(5000.0));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match lex("M203 X200 Y200 Z20 E30", true)[0] {
+            Cmd::MaxSpeed(p) => assert_eq!((p.get(PX), p.get(PE)), (Some(200.0), Some(30.0))),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(lex("M203 F100", true), vec![], "F is not a speed parameter");
+    }
+
+    #[test]
+    fn set_velocity_limit() {
+        let cmds = lex("SET_VELOCITY_LIMIT ACCEL=5000 SQUARE_CORNER_VELOCITY=5.2 VELOCITY=200", true);
+        assert_eq!(cmds.len(), 1);
+        match cmds[0] {
+            Cmd::VelLimit(v) => {
+                assert_eq!(v.mask, 7);
+                assert_eq!((v.accel, v.junction, v.velocity), (5000.0, 5.2, 200.0));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // Whole word, case-insensitive.
+        assert!(matches!(lex("set_velocity_limit accel=1000", true)[0], Cmd::VelLimit(_)));
+        // A longer word stays unknown, with or without the log.
+        for log in [true, false] {
+            let out = lex_chunk(b"SET_VELOCITY_LIMITX ACCEL=1", true, log);
+            assert!(out.cmds.is_empty());
+            assert_eq!(out.unknown_commands.values().sum::<u32>(), 1);
+        }
+        // With the log off: recognised (so not unknown) but no command.
+        let out = lex_chunk(b"SET_VELOCITY_LIMIT ACCEL=1", true, false);
+        assert!(out.cmds.is_empty());
+        assert!(out.unknown_commands.is_empty());
+    }
+
+    #[test]
+    fn fans() {
+        assert_eq!(lex("M106 S127", true), vec![Cmd::Fan(127.0 / 255.0)]);
+        assert_eq!(lex("M106 S255 P1", true), vec![Cmd::Fan(1.0)]);
+        assert_eq!(lex("M106 P2 S255", true), vec![], "other fans are ignored");
+        assert_eq!(lex("M106", true), vec![], "without S there is no speed to log");
+        assert_eq!(lex("M107", true), vec![Cmd::Fan(0.0)]);
+        assert_eq!(lex("M107 P0", true), vec![Cmd::Fan(0.0)]);
+        assert_eq!(lex("M107 P2", true), vec![]);
+    }
+
+    #[test]
+    fn temperatures() {
+        assert_eq!(lex("M104 S210", true), vec![Cmd::NozzleTemp(210.0, NO_TOOL)]);
+        assert_eq!(lex("M109 T1 S205", true), vec![Cmd::NozzleTemp(205.0, 1)]);
+        assert_eq!(lex("M140 S60", true), vec![Cmd::BedTemp(60.0)]);
+        assert_eq!(lex("M191 S40", true), vec![Cmd::ChamberTemp(40.0)]);
+        assert_eq!(lex("M104", true), vec![]);
+    }
+
+    #[test]
+    fn feed_scale_and_firmware_retraction() {
+        assert_eq!(lex("M220 S110", true), vec![Cmd::FeedScale(110.0)]);
+        assert_eq!(lex("M220", true), vec![]);
+        assert_eq!(lex("G10", true), vec![Cmd::FwRetract(true)]);
+        assert_eq!(lex("G11 S1", true), vec![Cmd::FwRetract(false)]);
+        assert_eq!(lex("G10 X1", true), vec![], "parameters other than S mean something else");
+    }
+
+    #[test]
+    fn log_off_drops_the_new_commands() {
+        let out = lex_chunk(
+            b"G4 P500 M400 G28 M204 S5000 M205 X8 M201 X1 M203 X1 SET_VELOCITY_LIMIT ACCEL=1 M106 S127 M107 M104 S210 M140 S60 M141 S40 M220 S110 G10 G11",
+            true,
+            false,
+        );
+        assert!(out.cmds.is_empty(), "{:?}", out.cmds);
+        assert!(out.unknown_commands.is_empty(), "{:?}", out.unknown_commands);
     }
 }

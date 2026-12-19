@@ -26,7 +26,10 @@ use std::path::Path;
 
 use layerlens_optics as optics;
 
-pub use layerlens_toolpath::{Bounds, Cancel, Feature, Flavour, Header, Layer, Progress, Report, Segment, Tool, Toolpaths, Travel};
+pub use layerlens_toolpath::{
+    Bounds, Cancel, Feature, Flavour, Header, JunctionKind, Layer, MachineState, Motion, Move, Progress, Report, Segment, Tool, Toolpaths, Travel,
+    move_flags,
+};
 #[cfg(feature = "gcode-3mf")]
 pub use threemf::{plate_bytes_3mf, plates_3mf, read_3mf};
 
@@ -68,6 +71,10 @@ pub struct Options {
     pub min_width_estimate_len: f32,
     /// Ignore `;WIDTH:` comments and always derive widths from E (volume-preserving).
     pub width_from_e: bool,
+    /// Log every move in print order (travels, retractions and waits included) with the speed and
+    /// acceleration limits, fan and temperatures in effect, into [`Toolpaths::motion`]. Costs parse time and
+    /// memory; off by default.
+    pub motion_log: bool,
 }
 
 impl Default for Options {
@@ -79,6 +86,7 @@ impl Default for Options {
             filament_diameter_override: None,
             min_width_estimate_len: 0.05,
             width_from_e: false,
+            motion_log: false,
         }
     }
 }
@@ -124,7 +132,7 @@ pub fn read_path(path: impl AsRef<Path>, opts: &Options, progress: &dyn Progress
 /// Reads plain-text G-code from memory.
 pub fn read_bytes(bytes: &[u8], opts: &Options, progress: &dyn Progress, cancel: &Cancel) -> Result<Toolpaths, Error> {
     progress.report("PARSING", 0.0);
-    let lexed = lexer::lex_parallel(bytes, progress, cancel)?;
+    let lexed = lexer::lex_parallel(bytes, opts.motion_log, progress, cancel)?;
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }

@@ -171,6 +171,21 @@ impl Interp<'_> {
             }
             Cmd::WipeStart => self.wiping = true,
             Cmd::WipeEnd => self.wiping = false,
+            // Motion-log commands: the log is not built yet, so they change nothing.
+            Cmd::Wait(_)
+            | Cmd::Sync
+            | Cmd::Jump
+            | Cmd::Accel(_)
+            | Cmd::Jerk(_)
+            | Cmd::MaxAccel(_)
+            | Cmd::MaxSpeed(_)
+            | Cmd::VelLimit(_)
+            | Cmd::Fan(_)
+            | Cmd::NozzleTemp(..)
+            | Cmd::BedTemp(_)
+            | Cmd::ChamberTemp(_)
+            | Cmd::FeedScale(_)
+            | Cmd::FwRetract(_) => {}
         }
     }
 
@@ -392,7 +407,7 @@ impl Interp<'_> {
                 used: self.used[i],
             })
             .collect();
-        let mut paths = Toolpaths { layers, tools, header, bounds: Bounds::EMPTY, model_bounds: Bounds::EMPTY, report };
+        let mut paths = Toolpaths { layers, tools, header, bounds: Bounds::EMPTY, model_bounds: Bounds::EMPTY, report, motion: None };
         paths.update_bounds();
         Ok(paths)
     }
