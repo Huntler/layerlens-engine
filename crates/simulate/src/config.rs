@@ -406,6 +406,19 @@ fn drop_defaults(value: &mut Value, default: &Value) {
     }
 }
 
+/// Writes every `f32` with its own few digits: 0.3, not 0.30000001192092896.
+fn shorten(value: &mut Value) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(shorten),
+        Value::Number(n) if n.is_f64() => {
+            if let Some(v) = n.as_f64().and_then(|v| (v as f32).to_string().parse::<f64>().ok()) {
+                *value = Value::from(v);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl SimConfig {
     /// Reads a config from JSON text and lists what had to be changed. Only text that is not a JSON object is an
     /// error: an unknown key, a value of the wrong type or a number outside its range is reported and repaired.
@@ -429,6 +442,7 @@ impl SimConfig {
         let default = serde_json::to_value(SimConfig::default()).unwrap_or(Value::Null);
         let version = value.get("version").cloned();
         drop_defaults(&mut value, &default);
+        shorten(&mut value);
         if let (Value::Object(root), Some(v)) = (&mut value, version) {
             root.insert("version".to_string(), v);
         }

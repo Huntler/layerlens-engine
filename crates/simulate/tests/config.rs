@@ -263,6 +263,15 @@ fn to_json_writes_only_the_differences() {
 }
 
 #[test]
+fn to_json_writes_short_numbers() {
+    let mut config = SimConfig::default();
+    config.effects.ghosting = 0.3;
+    let json = config.to_json();
+    assert!(json.contains("\"ghosting\": 0.3\n"), "{json}");
+    assert_eq!(SimConfig::from_json(&json).expect("round trip").0, config);
+}
+
+#[test]
 fn sanitized_clamps_a_config_built_in_code() {
     let mut config = SimConfig::default();
     config.printer.x.frequency_hz = 500.0;
