@@ -20,7 +20,7 @@ pub enum Kinematics {
     /// One axis on the bed, the other on a moving gantry (Ender, Prusa).
     #[default]
     Bedslinger,
-    /// Both motors hang on the frame (Bambu X1/P1/H2, Voron, K1).
+    /// Both motors hang on the frame (Bambu X1/X2/P1/P2/H2, Voron, K1).
     Corexy,
     /// One motor per axis (delta and industrial machines).
     Cartesian,
@@ -104,6 +104,8 @@ pub struct Printer {
     pub ambient_c: f32,
     /// Air temperature inside an enclosure, °C; `None` takes [`Printer::ambient_c`].
     pub chamber_c: Option<f32>,
+    /// Nozzle temperature to use instead of the file's, for every tool, °C; `None` takes the file's.
+    pub nozzle_c: Option<f32>,
     /// How hard the first layer grips, 0 to 3.
     pub bed_adhesion: f32,
     /// Acceleration to use instead of the file's, in mm/s²; `None` takes the file's.
@@ -129,6 +131,7 @@ impl Default for Printer {
             z_repeatability_mm: 0.005,
             ambient_c: 25.0,
             chamber_c: None,
+            nozzle_c: None,
             bed_adhesion: 1.0,
             acceleration: None,
             corner_velocity: None,
@@ -531,6 +534,7 @@ impl SimConfig {
             "printer.z_repeatability_mm" => Some(self.printer.z_repeatability_mm),
             "printer.ambient_c" => Some(self.printer.ambient_c),
             "printer.chamber_c" => self.printer.chamber_c,
+            "printer.nozzle_c" => self.printer.nozzle_c,
             "printer.bed_adhesion" => Some(self.printer.bed_adhesion),
             "printer.acceleration" => self.printer.acceleration,
             "printer.corner_velocity" => self.printer.corner_velocity,
@@ -570,6 +574,7 @@ impl SimConfig {
             "printer.z_repeatability_mm" => self.printer.z_repeatability_mm = v,
             "printer.ambient_c" => self.printer.ambient_c = v,
             "printer.chamber_c" => self.printer.chamber_c = Some(v),
+            "printer.nozzle_c" => self.printer.nozzle_c = Some(v),
             "printer.bed_adhesion" => self.printer.bed_adhesion = v,
             "printer.acceleration" => self.printer.acceleration = Some(v),
             "printer.corner_velocity" => self.printer.corner_velocity = Some(v),
@@ -601,7 +606,7 @@ impl SimConfig {
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase();
-        let corexy = ["x1", "p1", "h2", "k1", "voron", "corexy"].iter().any(|model| text.contains(model));
+        let corexy = ["x1", "x2", "p1", "p2", "h2", "k1", "voron", "corexy"].iter().any(|model| text.contains(model));
         if corexy { Kinematics::Corexy } else { Kinematics::Bedslinger }
     }
 

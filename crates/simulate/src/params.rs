@@ -178,7 +178,7 @@ pub const PARAMETERS: &[Parameter] = &[
         min: -20.0,
         max: 60.0,
         default: 25.0,
-        help: "Air temperature around the print; cold air chills every layer and makes it curl.",
+        help: "Air temperature around the print; cold air sets plastic sooner, makes it curl and cools the melt at speed.",
     },
     Parameter {
         path: "printer.chamber_c",
@@ -187,8 +187,18 @@ pub const PARAMETERS: &[Parameter] = &[
         min: -20.0,
         max: 120.0,
         default: 25.0,
-        help: "Air temperature inside an enclosure; null takes the room temperature. A warm chamber keeps ABS from \
-               cracking.",
+        help: "Air temperature inside an enclosure; null takes the file's, or the room temperature. Warm air \
+               stops curling but lets overhangs sag; near the softening temperature the filament jams.",
+    },
+    Parameter {
+        path: "printer.nozzle_c",
+        label: "Nozzle temperature",
+        unit: "°C",
+        min: 150.0,
+        max: 400.0,
+        default: 215.0,
+        help: "Nozzle temperature to use instead of the one in the G-code, for every tool; null takes the file's. Hotter \
+               runs easier: more strings and deeper sagging. Colder under-extrudes at speed.",
     },
     Parameter {
         path: "printer.bed_adhesion",

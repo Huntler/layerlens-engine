@@ -5,12 +5,14 @@
 //! temperature to the air's over the first centimetre or two.
 
 use layerlens_beads::BeadPrint;
-use layerlens_toolpath::{Motion, Toolpaths};
+use layerlens_toolpath::{MachineState, Motion, Toolpaths};
 use rayon::prelude::*;
 
+use crate::collapse::strand;
 use crate::config::SimConfig;
 use crate::lay::Laid;
 use crate::materials::MaterialProps;
+use crate::melt::Melt;
 
 /// Cell of the grid that remembers when plastic last landed, mm.
 const CELL: f32 = 2.0;
@@ -24,11 +26,12 @@ const NEUTRAL_SPEED: f32 = 120.0;
 /// Temperatures to take when the file names none, °C.
 const BED_C: f32 = 60.0;
 
-/// The surroundings of the print, °C.
+/// The temperatures around the print and, if the config sets one, in the nozzle, °C.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Air {
     pub bed_c: f32,
     pub air_c: f32,
+    pub nozzle_c: Option<f32>,
 }
 
 impl Air {
@@ -37,7 +40,12 @@ impl Air {
         let bed = motion.states.iter().map(|s| s.bed_c).fold(0.0, f32::max);
         let chamber = motion.states.iter().map(|s| s.chamber_c).fold(0.0, f32::max);
         let air_c = cfg.printer.chamber_c.unwrap_or(if chamber > 0.0 { chamber } else { cfg.printer.ambient_c });
-        Air { bed_c: if bed > 0.0 { bed } else { BED_C }, air_c }
+        Air { bed_c: if bed > 0.0 { bed } else { BED_C }, air_c, nozzle_c: cfg.printer.nozzle_c }
+    }
+
+    /// Temperature of the nozzle: the config's, else the file's, else the material's usual one.
+    pub fn nozzle(&self, state: Option<&MachineState>, material: &MaterialProps) -> f32 {
+        self.nozzle_c.or_else(|| state.map(|s| s.nozzle_c).filter(|t| *t > 0.0)).unwrap_or(material.nozzle_c)
     }
 
     /// What a bead at height `z` cools down to.
@@ -54,10 +62,12 @@ pub(crate) fn cooling_s(material: &MaterialProps, width: f32, height: f32, fan: 
 }
 
 /// Per bead: how soft the plastic under it still is, 0 (cold or just set) to 1 (as hot as the nozzle), and how far it
-/// is above the temperature it ends at, K.
+/// is above the temperature it ends at, K. `sinks`: how far the bead itself would sink before it sets if it hung in the
+/// air, 1 for PLA at its usual temperature with the fan.
 pub(crate) struct Warmth {
     pub soft: Vec<f32>,
     pub above: Vec<f32>,
+    pub sinks: Vec<f32>,
 }
 
 /// Follows the print through time. One pass over all beads: every layer needs the one before.
@@ -71,7 +81,7 @@ pub(crate) fn warmth(print: &BeadPrint, laid: &[Laid], motion: &Motion, material
             }
         }
     }
-    let mut out = Warmth { soft: vec![0.0; print.beads.len()], above: vec![0.0; print.beads.len()] };
+    let mut out = Warmth { soft: vec![0.0; print.beads.len()], above: vec![0.0; print.beads.len()], sinks: vec![1.0; print.beads.len()] };
     if print.beads.is_empty() {
         return out;
     }
@@ -86,14 +96,23 @@ pub(crate) fn warmth(print: &BeadPrint, laid: &[Laid], motion: &Motion, material
     for l in 0..print.layers.len() {
         let range = print.layer_starts[l] as usize..print.layer_starts[l + 1] as usize;
         let base = air.base(print.layers[l][0]);
+        // The same for all lines of one state, but for their width.
+        let mut known: Option<((u32, u8), f32)> = None;
         for i in range.clone() {
             let b = &print.beads[i];
             let ago = laid[i].time - last[cell((b.a[0] + b.b[0]) * 0.5, (b.a[1] + b.b[1]) * 0.5)];
             let state = motion.moves.get(laid[i].by as usize).and_then(|m| motion.states.get(m.state as usize));
             let material = materials.get(b.filament as usize).unwrap_or(&unknown);
-            let nozzle = state.map(|s| s.nozzle_c).filter(|t| *t > 0.0).unwrap_or(material.nozzle_c);
+            let nozzle = air.nozzle(state, material);
             let tau = cooling_s(material, b.width[0], b.height[0], state.map_or(1.0, |s| s.fan));
             let above = (nozzle - base) * (-ago.max(0.0) / tau).exp();
+            let key = (motion.moves.get(laid[i].by as usize).map_or(u32::MAX, |m| m.state), b.filament);
+            let sinks = match known.filter(|k| k.0 == key) {
+                Some(k) => k.1,
+                None => Melt::strand(material, nozzle, base, strand(b), state.map_or(1.0, |s| s.fan)).sinks(),
+            };
+            known = Some((key, sinks));
+            out.sinks[i] = sinks;
             out.above[i] = above;
             out.soft[i] = ((base + above - material.set_temp_c) / (nozzle - material.set_temp_c).max(1.0)).clamp(0.0, 1.0);
         }
@@ -164,7 +183,7 @@ mod tests {
 
     #[test]
     fn the_bed_warms_the_bottom_only() {
-        let air = Air { bed_c: 60.0, air_c: 25.0 };
+        let air = Air { bed_c: 60.0, air_c: 25.0, nozzle_c: None };
         assert!((air.base(0.0) - 60.0).abs() < 1e-3);
         assert!(air.base(50.0) < 26.0);
     }

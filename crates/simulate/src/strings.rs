@@ -6,8 +6,10 @@ use layerlens_toolpath::{Feature, Motion, move_flags};
 use rayon::prelude::*;
 
 use crate::config::SimConfig;
-use crate::flow::Flow;
-use crate::materials::MaterialProps;
+use crate::flow::{FILAMENT, Flow};
+use crate::heat::Air;
+use crate::materials::{GENERIC, MaterialProps};
+use crate::melt::runs;
 use crate::plan::Planned;
 use crate::rng;
 use crate::surface::Picture;
@@ -18,8 +20,10 @@ const OOZE: f32 = 0.03;
 const RETRACT: f32 = 0.3;
 /// Share of the ooze a wipe leaves (estimated).
 const WIPE: f32 = 0.5;
-/// Cross-section of 1.75 mm filament, mm².
-const FILAMENT: f32 = 2.405;
+/// Melt that clings to the tip and is drawn out when it leaves a wall, mm³ on average, and the share of it that stays
+/// however far the filament is pulled back (estimated).
+const TIP: f32 = 0.003;
+const CLINGS: f32 = 0.1;
 /// Threads thinner than this tear at once, thicker ones sink onto the part, mm.
 const THREAD: [f32; 2] = [0.025, 0.15];
 /// A gap must be this wide for a thread, mm.
@@ -104,7 +108,15 @@ fn thread([a, b]: [[f32; 2]; 2], z: f32, thick: f32, left: f32, like: &Bead, out
 }
 
 /// Adds the threads of every layer behind its beads.
-pub(crate) fn add(print: BeadPrint, motion: &Motion, plan: &[Planned], flow: &Flow, materials: &[MaterialProps], cfg: &SimConfig) -> BeadPrint {
+pub(crate) fn add(
+    print: BeadPrint,
+    motion: &Motion,
+    plan: &[Planned],
+    flow: &Flow,
+    materials: &[MaterialProps],
+    air: &Air,
+    cfg: &SimConfig,
+) -> BeadPrint {
     let threads: Vec<Vec<Bead>> = (0..print.layers.len())
         .into_par_iter()
         .map(|l| {
@@ -124,10 +136,16 @@ pub(crate) fn add(print: BeadPrint, motion: &Motion, plan: &[Planned], flow: &Fl
             let mut solid: Picture<bool> = Picture::around(beads);
             beads.iter().filter(|b| b.flags & STRING == 0).for_each(|b| solid.paint(b, true, |c, _| *c = true));
             for (after, owner, t) in ways {
-                let tool = motion.states.get(motion.moves[after].state as usize).map_or(0, |s| s.tool);
-                let oozing = materials.get(tool as usize).map_or(1.0, |m| m.oozing);
-                let kept = (-t.retracted / RETRACT).exp() * if t.wiped { WIPE } else { 1.0 };
-                let ooze = cfg.effects.stringing * oozing * kept * (OOZE * t.time + flow.leftover(after)) * FILAMENT;
+                let state = motion.states.get(motion.moves[after].state as usize);
+                let tool = state.map_or(0, |s| s.tool);
+                let material = materials.get(tool as usize).unwrap_or(&GENERIC);
+                let runs = runs(material, air.nozzle(state, material));
+                let kept = (-t.retracted / RETRACT).exp();
+                let runny = (OOZE * runs * t.time + flow.leftover(after)) * FILAMENT * kept;
+                // Mostly next to nothing, now and then a lot.
+                let drawn = -rng::unit(rng::hash(cfg.seed, TAG + 3, after as u64, 0)).max(1e-6).ln();
+                let tip = TIP * runs * drawn * (CLINGS + (1.0 - CLINGS) * kept);
+                let ooze = cfg.effects.stringing * material.oozing * (runny + tip) * if t.wiped { WIPE } else { 1.0 };
                 let all: f32 = t.way.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
                 for (g, gap) in gaps(&t.way, &solid).into_iter().enumerate() {
                     let luck = |n: u64| rng::unit(rng::hash(cfg.seed, TAG + n, after as u64, g as u64));
@@ -188,8 +206,9 @@ mod tests {
         cfg.effects.stringing = strength;
         let motion = paths.motion.as_deref().expect("a motion log");
         let plan = plan(motion, &cfg.printer);
-        let flow = Flow::new(motion, &plan, &cfg, &[material.pressure_lag]);
-        let out = add(nominal(&paths), motion, &plan, &flow, &[material], &cfg);
+        let air = Air::new(motion, &cfg);
+        let flow = Flow::new(motion, &plan, &cfg, &[material], &air, None);
+        let out = add(nominal(&paths), motion, &plan, &flow, &[material], &air, &cfg);
         assert_eq!(*out.layer_starts.last().expect("starts") as usize, out.beads.len());
         for b in out.beads.iter().filter(|b| b.flags & STRING != 0) {
             assert!(b.a[0] > 4.0 && b.a[0] < 26.0 && b.a[2] > 0.0, "{b:?}");

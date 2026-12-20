@@ -1,7 +1,7 @@
 //! What a simulation does to a print: `sim_info <file> [config.json]`. Beads, time and the spread of their sizes.
 use std::time::Instant;
 
-use layerlens_beads::{Bead, nominal};
+use layerlens_beads::{Bead, STRING, nominal};
 use layerlens_gcode::{Cancel, Feature, Options, read_path};
 use layerlens_simulate::{config::SimConfig, simulate};
 
@@ -33,6 +33,9 @@ fn main() {
         beads.iter().map(one).sum::<f64>()
     };
     println!("volume {:.1} -> {:.1} mm³", volume(&plain.beads), volume(&print.beads));
+    let loose: Vec<&Bead> = print.beads.iter().filter(|b| b.flags & STRING != 0).collect();
+    let long: f32 = loose.iter().map(|b| (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]).hypot(b.b[2] - b.a[2])).sum();
+    println!("strings and fallen plastic: {} beads, {long:.0} mm", loose.len());
     println!("(1 % / median / 99 %)");
     for f in [Feature::OuterWall, Feature::Top, Feature::Bridge] {
         let of = |each: &dyn Fn(&Bead) -> f32| spread(print.beads.iter().filter(|b| b.feature == f as u8).map(each).collect());

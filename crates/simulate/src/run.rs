@@ -42,8 +42,9 @@ pub fn simulate(paths: &Toolpaths, cfg: &SimConfig, progress: &dyn Progress, can
     let on = &cfg.effects;
     let plan = plan(motion, &cfg.printer);
     stop(0.15)?;
-    let lags: Vec<f32> = materials.iter().map(|m| m.pressure_lag).collect();
     let air = Air::new(motion, &cfg);
+    // One value per filament in the header; the first stands for all.
+    let melts = paths.header.pairs.get("filament_max_volumetric_speed").and_then(|v| v.split(',').next()?.trim().parse().ok()).filter(|v| *v > 1.0);
     let loads = match cfg.kinematics_for(&paths.header) {
         Kinematics::Bedslinger => ringing::loads(motion, &materials.iter().map(|m| m.density_g_cm3).collect::<Vec<_>>()),
         _ => Vec::new(),
@@ -52,7 +53,7 @@ pub fn simulate(paths: &Toolpaths, cfg: &SimConfig, progress: &dyn Progress, can
         motion,
         plan: &plan,
         cfg: &cfg,
-        flow: (on.flow > 0.0 || on.stringing > 0.0).then(|| Flow::new(motion, &plan, &cfg, &lags)),
+        flow: (on.flow > 0.0 || on.stringing > 0.0).then(|| Flow::new(motion, &plan, &cfg, &materials, &air, melts)),
         ringing: (on.ghosting > 0.0).then(|| Ringing::new(&plan, &cfg.printer, &loads)),
     };
     let (mut out, mut laid) = lay::apply(paths, &job, nominal(paths));
@@ -81,7 +82,7 @@ pub fn simulate(paths: &Toolpaths, cfg: &SimConfig, progress: &dyn Progress, can
     layer_lines::apply(&mut out, &cfg);
     if let Some(flow) = job.flow.as_ref().filter(|_| on.stringing > 0.0) {
         stop(0.9)?;
-        out = strings::add(out, motion, &plan, flow, &materials, &cfg);
+        out = strings::add(out, motion, &plan, flow, &materials, &air, &cfg);
     }
     // Last, because it depends on all layers.
     if on.warping > 0.0 {

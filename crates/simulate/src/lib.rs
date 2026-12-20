@@ -20,6 +20,7 @@ mod heat;
 mod lay;
 mod layer_lines;
 pub mod materials;
+mod melt;
 pub mod params;
 mod plan;
 mod ringing;

@@ -255,7 +255,7 @@ mod tests {
     fn warp(mut print: BeadPrint, material: &MaterialProps, bed_c: f32, adhesion: f32) -> (BeadPrint, f32) {
         let mut cfg = SimConfig::default();
         cfg.printer.bed_adhesion = adhesion;
-        apply(&mut print, &cfg, material, &Air { bed_c, air_c: 25.0 });
+        apply(&mut print, &cfg, material, &Air { bed_c, air_c: 25.0, nozzle_c: None });
         let lift = print.layer(0).iter().flat_map(|b| [b.a[2], b.b[2]]).fold(0.0, f32::max) - 0.1;
         (print, lift)
     }

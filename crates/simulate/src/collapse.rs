@@ -10,6 +10,7 @@ use crate::config::SimConfig;
 use crate::heat::Air;
 use crate::lay::Laid;
 use crate::materials::{GENERIC, MaterialProps};
+use crate::melt::Melt;
 use crate::rng;
 
 /// Cell of the height map, mm.
@@ -23,14 +24,14 @@ const LINK: f32 = 0.8;
 /// A gap below a line that its own thickness still closes: this many layer heights, but at least so many mm (a support
 /// keeps its distance on purpose).
 const CLOSES: [f32; 2] = [1.6, 0.35];
-/// The longest bridge that holds, mm (estimated for PLA with a fan).
+/// The longest bridge that holds, mm (estimated for PLA with a fan; hotter or slower to cool, it is shorter).
 const BRIDGE: f32 = 50.0;
 /// A bridge runs about straight: the way may leave the line between its ends by this share of the span, but always by
 /// so many mm: a small loop carries itself (estimated).
 const STRAIGHT: [f32; 2] = [0.15, 3.0];
 /// What spans a gap counts as this far out for the next layer, mm (estimated).
 const SPANS: f32 = 0.3;
-/// A loose end this long only droops, mm (estimated).
+/// A loose end this long only droops, mm (estimated, as above).
 const LOOSE: f32 = 2.0;
 /// A piece that is held in the middle but not at its ends counts as this much further out, mm (estimated).
 const TIP: f32 = 0.35;
@@ -49,18 +50,6 @@ const ROUNDS: usize = 10;
 /// Speed a strand loses to the air, 1/s, and how hard the fan shakes it, mm/s² (estimated).
 const DRAG: f32 = 6.0;
 const SHAKE: f32 = 800.0;
-/// Viscosity of the melt at the material's own nozzle temperature and at the one where it sets, Pa·s as a power of ten,
-/// and the WLF constant in between, K (universal value; the two ends are typical for printing plastics).
-const THIN: f32 = 3.0;
-const THICK: f32 = 12.0;
-const WLF: f32 = 51.6;
-/// From here on, as a power of ten, a strand no longer bends under its own weight while it cools.
-const FREEZES: f32 = 6.5;
-/// Heat a 0.4 mm wire loses to still air, and on top of it to the part fan at full speed, W/(m²·K) (Churchill-Bernstein
-/// for a cylinder in air of about 3 m/s).
-const WIRE: [f32; 2] = [45.0, 255.0];
-/// How hard the melt springs back, Pa: with the viscosity it says how soon a bend stays (typical rubbery plateau).
-const SPRING: f32 = 3e5;
 /// A hot strand is freely drawn out for so long after it left the nozzle, s (estimated).
 const FRESH: f32 = 0.04;
 /// A hot strand drawn thinner than this tears, mm (estimated).
@@ -171,6 +160,11 @@ fn point(b: &Bead, f: f32) -> [f32; 3] {
 
 fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// Thickness of the strand a line becomes in the air: about as thick as it is wide, until it is drawn.
+pub(crate) fn strand(b: &Bead) -> f32 {
+    0.9 * b.width[0].min(b.width[1]).max(0.2)
 }
 
 /// The part of a bead between two places on it.
@@ -328,10 +322,16 @@ impl Line<'_> {
     fn falls(&self, pieces: &[Piece], held: [bool; 2], near: f32) -> bool {
         let at = |p: &Piece, k: usize| point(&self.beads[p.bead as usize], p.f[k]);
         let way: f32 = pieces.iter().map(|p| apart(at(p, 0), at(p, 1))).sum();
-        if held != [true; 2] {
-            return held == [false; 2] || way > LOOSE * self.weak * (1.0 - 0.5 * near / (SIDEWAYS * self.weak));
+        if held == [false; 2] {
+            return true;
         }
-        if way <= LOOSE * self.weak {
+        // What stays soft for longer holds over shorter ways.
+        let first = pieces[0].bead as usize;
+        let weak = self.weak / self.melt(&self.laid[first], &self.beads[first], strand(&self.beads[first])).sinks().max(0.1);
+        if held != [true; 2] {
+            return way > LOOSE * weak * (1.0 - 0.5 * near / (SIDEWAYS * self.weak));
+        }
+        if way <= LOOSE * weak {
             return false;
         }
         let (a, b) = (at(&pieces[0], 0), at(&pieces[pieces.len() - 1], 1));
@@ -341,24 +341,19 @@ impl Line<'_> {
             let f = (0..2).map(|k| (q[k] - a[k]) * (b[k] - a[k])).sum::<f32>() / (span * span).max(1e-6);
             apart(q, [0, 1, 2].map(|k| mix(a[k], b[k], f.clamp(0.0, 1.0))))
         };
-        span > BRIDGE * self.weak || pieces.iter().any(|p| off(at(p, 1)) > STRAIGHT[1].max(STRAIGHT[0] * span))
+        span > BRIDGE * weak || pieces.iter().any(|p| off(at(p, 1)) > STRAIGHT[1].max(STRAIGHT[0] * span))
     }
 
     /// How a strand of this material cools in the air.
     fn melt(&self, laid: &Laid, b: &Bead, d: f32) -> Melt {
         let state = self.motion.moves.get(laid.by as usize).and_then(|m| self.motion.states.get(m.state as usize));
         let material = self.materials.get(b.filament as usize).unwrap_or(&GENERIC);
-        let nozzle = state.map(|s| s.nozzle_c).filter(|t| *t > 0.0).unwrap_or(material.nozzle_c);
-        let base = self.air.base(b.a[2]).min(material.set_temp_c - 1.0);
-        // A thin wire with air all around loses heat much faster than a line on the part.
-        let air = WIRE[0] + WIRE[1] * state.map_or(1.0, |s| s.fan).clamp(0.0, 1.0);
-        Melt::new(material, nozzle, base, material.density_g_cm3 * material.heat_capacity_j_gk * d * 0.25 * 1e3 / air)
+        Melt::strand(material, self.air.nozzle(state, material), self.air.base(b.a[2]), d, state.map_or(1.0, |s| s.fan))
     }
 
     fn drop_strand(&self, pieces: &[Piece], held: [bool; 2], ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<Laid>) {
         let first = &self.beads[pieces[0].bead as usize];
-        // What leaves the nozzle is about as thick as a line is wide, until it is drawn.
-        let d = 0.9 * first.width[0].min(first.width[1]).max(0.2);
+        let d = strand(first);
         let area = std::f32::consts::FRAC_PI_4 * d * d;
         let laid = &self.laid[pieces[0].bead as usize];
         let mut strand = Strand {
@@ -388,37 +383,6 @@ impl Line<'_> {
             out.push(b);
             times.push(*laid);
         });
-    }
-}
-
-/// How hot plastic gets stiff in the air.
-#[derive(Clone, Copy)]
-struct Melt {
-    nozzle: f32,
-    base: f32,
-    /// Cooling time, s.
-    tau: f32,
-    set: f32,
-    /// Fall of the viscosity with the temperature (WLF), fitted to [`THIN`] and [`THICK`].
-    slope: f32,
-    /// Age at which it is frozen, s.
-    frozen: f32,
-}
-
-impl Melt {
-    fn new(material: &MaterialProps, nozzle: f32, base: f32, tau: f32) -> Self {
-        let range = (material.nozzle_c - material.set_temp_c).max(1.0);
-        let slope = (THICK - THIN) * (WLF + range) / range;
-        // Where the viscosity reaches `FREEZES`, and how long the way there takes.
-        let above = (THICK - FREEZES) * WLF / (slope - (THICK - FREEZES));
-        let frozen = tau * ((nozzle - base) / (material.set_temp_c + above - base)).max(1.0).ln();
-        Melt { nozzle, base, tau, set: material.set_temp_c, slope, frozen }
-    }
-
-    /// How long a bend takes to become the new shape at this age, s.
-    fn forgets(&self, age: f32) -> f32 {
-        let above = (self.base + (self.nozzle - self.base) * (-age / self.tau).exp() - self.set).max(0.0);
-        3.0 * 10f32.powf(THICK - self.slope * above / (WLF + above)) / SPRING
     }
 }
 

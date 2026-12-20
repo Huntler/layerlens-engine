@@ -85,6 +85,23 @@ fn heat_and_cooling_decide_how_far_a_loose_line_droops() {
     assert!(cool > 0.1 && hot > cool && still > cool, "{cool} {hot} {still}");
 }
 
+/// The nozzle, the chamber and the room of the config reach the sag of a bridge.
+#[test]
+fn the_temperatures_of_the_config_decide_how_deep_a_bridge_sags() {
+    let paths = across(20.0, true);
+    let sag = |path: &str, value: f32| {
+        let mut cfg = config(1.0);
+        cfg.effects.warping = 0.0;
+        assert!(cfg.set(path, value));
+        let print = run(&paths, &cfg);
+        10.1 - print.layer(50).iter().map(|b| b.b[2]).fold(f32::INFINITY, f32::min)
+    };
+    let usual = sag("printer.ambient_c", 25.0);
+    assert!(usual > 0.2 && usual < 1.6, "{usual}");
+    assert!(sag("printer.nozzle_c", 245.0) > 1.1 * usual && sag("printer.nozzle_c", 190.0) < 0.9 * usual);
+    assert!(sag("printer.chamber_c", 50.0) > 1.02 * usual && sag("printer.ambient_c", 0.0) < 0.98 * usual);
+}
+
 /// A 40 mm slab on a 12 mm block without supports: its underside droops from the block, the block stands, and the
 /// layers on top find hold on what froze below them.
 #[test]

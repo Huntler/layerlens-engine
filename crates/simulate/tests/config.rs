@@ -27,6 +27,7 @@ const DEFAULT_JSON: &str = r#"{
     "z_repeatability_mm": 0.005,
     "ambient_c": 25,
     "chamber_c": null,
+    "nozzle_c": null,
     "bed_adhesion": 1.0,
     "acceleration": null,
     "corner_velocity": null
@@ -324,6 +325,7 @@ fn is_neutral_turns_everything_off() {
 fn kinematics_is_guessed_from_the_header() {
     let config = SimConfig::default();
     assert_eq!(config.kinematics_for(&header("Bambu Lab X1 Carbon", "")), Kinematics::Corexy);
+    assert_eq!(config.kinematics_for(&header("Bambu Lab X2D", "")), Kinematics::Corexy);
     assert_eq!(config.kinematics_for(&header("", "0.2mm@Voron 2.4")), Kinematics::Corexy);
     assert_eq!(config.kinematics_for(&header("K1 Max", "")), Kinematics::Corexy);
     assert_eq!(config.kinematics_for(&header("CoreXY DIY", "")), Kinematics::Corexy);
