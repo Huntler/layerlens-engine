@@ -176,6 +176,38 @@ fn a3_worst(device: &render::wgpu::Device, queue: &render::wgpu::Queue, reflecti
     (worst, report)
 }
 
+/// A hollow print lit from behind: light passes through translucent plastic, so its dark side is brighter than that of
+/// the same filament with an opaque surface.
+#[test]
+fn light_passes_through_translucent_plastic() {
+    let Some((device, queue)) = device() else { return };
+    let mut setting = Setting::studio();
+    setting.options_mut().lens.dof = false;
+    setting.options_mut().imperfections = 0.0;
+    let dark_side = |surface| {
+        let g = synth::cylinder(20.0, 10.0, [50.0, 50.0]);
+        let paths = gcode::read_bytes(g.as_bytes(), &Default::default(), &(), &gcode::Cancel::new()).expect("parse");
+        let fil = optics::Filament { surface, td_mm: 20.0, ..optics::Filament::from_color("t", [118, 217, 244]) };
+        let (_, _, scene) = scene_with(paths, vec![fil], &device, &queue, setting.clone());
+        let cam = Camera { yaw: 0.0, pitch: 0.2, zoom: 1.0, pan: [0.0, 0.0] };
+        let size = [160, 160];
+        let frame = cam.frame(&scene.bounds(), &scene.setting().def, size, 1.0);
+        // The light straight behind the print, a little above it.
+        let light = Light { azimuth_deg: frame.fwd[1].atan2(frame.fwd[0]).to_degrees(), elevation_deg: 25.0 };
+        let still = render::Still { samples: 64, denoise: false, adaptive: false };
+        let img = render::still(&device, &queue, &scene, &cam, &light, size, still).expect("render");
+        let mut sum = 0u32;
+        for y in 75..90u32 {
+            for x in 70..90u32 {
+                sum += u32::from(img.pixels[((y * size[0] + x) * 4 + 1) as usize]);
+            }
+        }
+        sum as f32 / 300.0
+    };
+    let (opaque, translucent) = (dark_side(optics::Surface::Basic), dark_side(optics::Surface::Translucent));
+    assert!(translucent > 1.1 * opaque, "translucent {translucent}, opaque {opaque}");
+}
+
 /// A7: same input and seed → identical image.
 #[test]
 fn rendering_is_deterministic() {

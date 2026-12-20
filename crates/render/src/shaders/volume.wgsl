@@ -419,6 +419,15 @@ fn mat_rough(f: u32) -> f32 { return mats[f * 2u].w; }
 fn mat_k(f: u32) -> vec3<f32> { return mats[f * 2u + 1u].xyz; }
 fn mat_surface(f: u32) -> u32 { return u32(mats[f * 2u + 1u].w); }
 
+// The share of the light inside a translucent print that leaves it on another side (estimated); the rest comes back.
+const THROUGH: f32 = 0.5;
+
+// Whether light passes through the print at a surface of this filament. Not in the quick view, and backlit mode has
+// its own transmission.
+fn lets_through(f: u32) -> bool {
+    return mat_surface(f) == 3u && (P.setting.z & (F_QUICK | F_BACKLIT | F_BY_FEATURE | F_BY_TIME)) == 0u;
+}
+
 // Translucency: the front-lit fold of the stack below the surface, marching inward from p along dir.
 // Light diffuses sideways inside the plastic, so what lies below shows through as a soft glow, not as crisp
 // voxel-shaped patches: each sample starts its column at a random point within DIFFUSE_RADIUS mm in the surface
@@ -480,5 +489,60 @@ fn inward_color(p0: vec3<f32>, dir: vec3<f32>, fil0: u32, rng: ptr<function, Rng
         }
     }
     if !ended { under = mat_color(cur); }
+    if lets_through(fil0) { under *= 1.0 - THROUGH; }
     return acc + tr * under;
+}
+
+// Where light that leaves the print at p came in on another side, and what is left of it after the plastic between.
+struct Thru { p: vec3<f32>, n: vec3<f32>, tr: vec3<f32> }
+
+fn solid_at(q: vec3<f32>) -> f32 {
+    if q.z < z_bot(0) { return 0.0; }
+    let r = vr();
+    return select(0.0, 1.0, is_solid(voxel(i32(floor((q.x - P.vol0.x) / r)), i32(floor((q.y - P.vol0.y) / r)), layer_at(q.z))));
+}
+
+// Follows light from p along d through plastic and the air pockets between infill. More than THRU_AIR mm of air is the
+// outside. `tr` is 0 when the plastic takes nearly all of it, or the way is longer than the steps reach.
+const THRU_AIR: f32 = 8.0;
+
+fn through(p: vec3<f32>, d: vec3<f32>, rng: ptr<function, Rng>) -> Thru {
+    let r = vr();
+    var o: Thru;
+    o.tr = vec3<f32>(0.0);
+    var tr = vec3<f32>(1.0);
+    var s = 0.4 * min(r, layers[0].y);
+    var t = s * qmc_next(rng);
+    var out = 0.0; // the end of the last plastic
+    var hint = layer_at(p.z);
+    var gone = false;
+    for (var i = 0; i < 250; i++) {
+        let q = p + d * t;
+        hint = layer_near(q.z, hint);
+        let a = voxel(i32(floor((q.x - P.vol0.x) / r)), i32(floor((q.y - P.vol0.y) / r)), hint);
+        if is_solid(a) && q.z >= z_bot(0) && q.z <= layers[nl() - 1].x {
+            tr *= exp(-mat_k(a & 15u) * s);
+            out = t + 0.5 * s;
+            if max(tr.x, max(tr.y, tr.z)) < 0.01 { return o; }
+        } else if t - out > THRU_AIR || q.z < z_bot(0) || q.z > layers[nl() - 1].x {
+            gone = true;
+            break;
+        }
+        t += s;
+        s = min(s * 1.1, 0.3);
+    }
+    if !gone { return o; }
+    // The side it came in on: away from the plastic around that point.
+    let e = p + d * out;
+    let w = 0.5 + r;
+    var n = vec3<f32>(
+        solid_at(e - vec3<f32>(w, 0.0, 0.0)) - solid_at(e + vec3<f32>(w, 0.0, 0.0)),
+        solid_at(e - vec3<f32>(0.0, w, 0.0)) - solid_at(e + vec3<f32>(0.0, w, 0.0)),
+        solid_at(e - vec3<f32>(0.0, 0.0, w)) - solid_at(e + vec3<f32>(0.0, 0.0, w)),
+    );
+    if dot(n, n) < 0.5 || dot(n, d) <= 0.0 { n = d; }
+    o.n = normalize(n);
+    o.p = e + o.n * w;
+    o.tr = tr;
+    return o;
 }

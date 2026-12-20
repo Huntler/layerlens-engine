@@ -36,8 +36,10 @@ const DIM_BOUNCE0: u32 = 4u;
 const DIMS_PER_BOUNCE: u32 = 6u;
 
 fn cosine_sample(n: vec3<f32>, rng: ptr<function, Rng>, dim: u32) -> vec3<f32> {
-    let u1 = qmc(rng, dim);
-    let u2 = qmc(rng, dim + 1u);
+    return cosine_dir(n, qmc(rng, dim), qmc(rng, dim + 1u));
+}
+
+fn cosine_dir(n: vec3<f32>, u1: f32, u2: f32) -> vec3<f32> {
     let r = sqrt(u1);
     let phi = 2.0 * PI * u2;
     let local = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u1, 0.0)));
@@ -538,8 +540,32 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
                 return o;
             }
         }
-        let v = -rd;
-        let pe = p + ng * 0.004;
+        var v = -rd;
+        var pe = p + ng * 0.004;
+        // Translucent plastic: of the samples, the share THROUGH shows light that came in on another side, as if that
+        // side were lit here; the others show this side and stand for all of its light. `shine` is the weight of the
+        // highlights, which only this side has.
+        var shine = 1.0;
+        if b == 0u && hit.kind == 1u && hit.lod == 0u && lets_through(hit.attr & 15u) {
+            if qmc_next(rng) < THROUGH {
+                let u1 = qmc_next(rng);
+                let u2 = qmc_next(rng);
+                let th = through(p - ng * 0.004, cosine_dir(-ng, u1, u2), rng);
+                if all(th.tr == vec3<f32>(0.0)) { break; }
+                pe = th.p;
+                n = th.n;
+                ng = th.n;
+                v = th.n;
+                s.albedo = th.tr;
+                s.cavity = 1.0;
+                s.rough = 1.0;
+                s.metal = 0.0;
+                shine = 0.0;
+            } else {
+                shine = 1.0 / (1.0 - THROUGH);
+                s.albedo *= shine;
+            }
+        }
         let base = DIM_BOUNCE0 + DIMS_PER_BOUNCE * b;
         // Key light: one point on the area light (with distance falloff) or in the distant cone; shadow rays reach
         // P.light_n.w mm.
@@ -550,7 +576,9 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
         // needed: values kept across a traversal don't fit the GPU's registers and spill to memory.
         var lit = vec3<f32>(0.0);
         if kl.w > 0.0 && nl_ > 0.0 && dot(ng, l) > 0.0 {
-            lit = thr * brdf(n, v, l, s.albedo, s.rough, s.metal) * P.key.xyz * kl.w * key_scale * nl_ * mix(1.0, s.cavity, 0.5);
+            var f = brdf(n, v, l, s.albedo, s.rough, s.metal);
+            if shine != 1.0 { f += (shine - 1.0) * brdf(n, v, l, vec3<f32>(0.0), s.rough, 0.0); }
+            lit = thr * f * P.key.xyz * kl.w * key_scale * nl_ * mix(1.0, s.cavity, 0.5);
         }
         if is_backlit && b == 0u && hit.kind == 1u {
             o.rad += backlit(p - ng * 0.004, rd) * P.misc.y;
@@ -577,7 +605,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
             next = surf;
             let gloss = (P.setting.z & F_GLOSS) != 0u;
             let fv = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
-            let ps = select(0.0, 0.1 + 0.5 * fv, gloss);
+            let ps = select(0.0, 0.1 + 0.5 * fv, gloss && shine > 0.0);
             if s.metal > 0.0 && qmc(rng, base + 2u) < s.metal {
                 let lobe = metal_sample(n, ng, v, s.albedo, s.rough, rng, base + 4u);
                 d = lobe.d;
@@ -586,7 +614,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
             } else if gloss && qmc(rng, base + 3u) < ps {
                 let lobe = metal_sample(n, ng, v, vec3<f32>(0.04), s.rough, rng, base + 4u);
                 d = lobe.d;
-                next = thr * lobe.w * mix(1.0, s.cavity, 0.5) / ps;
+                next = thr * lobe.w * mix(1.0, s.cavity, 0.5) * shine / ps;
                 reach = select(120.0, 0.0, all(lobe.w == vec3<f32>(0.0)));
             } else {
                 d = cosine_sample(n, rng, base + 4u);
