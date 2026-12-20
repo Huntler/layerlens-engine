@@ -194,7 +194,7 @@ impl Interp<'_> {
                     self.continuous = false;
                 }
                 self.feature = tag;
-                self.width_comment = None;
+                // The width comment outlives the feature: slicers write `; LINE_WIDTH:` only when it changes.
                 let f = match tag {
                     FeatTag::Known(f) => f,
                     FeatTag::Custom => Feature::Other,
@@ -647,6 +647,24 @@ mod tests {
         assert!(p.layers[0].segments.iter().all(|s| s.filament == 1));
         assert_eq!(p.tools.len(), 2);
         assert_eq!(p.tools[1].color, Some([0, 255, 0]));
+    }
+
+    #[test]
+    fn width_comment_outlives_the_feature() {
+        // Bambu writes `; LINE_WIDTH:` only when the width changes, not after every `; FEATURE:`.
+        let g = "; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\n; FEATURE: Inner wall\n; LINE_WIDTH: 0.45\n\
+                 G90\nM83\nG1 X0 Y0 Z0.2 F1200\nG1 X10 Y0 E0.5\n; FEATURE: Outer wall\nG1 X10 Y10 E0.75\n\
+                 ; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; LAYER_HEIGHT: 0.2\n; FEATURE: Outer wall\n; LINE_WIDTH: 0.45\n\
+                 G1 Z0.4\nG1 X20 Y0 E0.75\n";
+        let p = read(g);
+        assert_eq!(p.segment_count(), 3);
+        for l in &p.layers {
+            for s in &l.segments {
+                // The middle move would guess 0.90 mm from E; the comment from the layer start must hold.
+                assert!((s.width - 0.45).abs() < 1e-6, "width {}", s.width);
+            }
+        }
+        assert_eq!(p.report.estimated_widths, 0);
     }
 
     #[test]
