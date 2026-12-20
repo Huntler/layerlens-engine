@@ -100,7 +100,7 @@ fn classification() {
 fn a_line_looks_the_same_in_both_directions() {
     use layerlens_toolpath::{Bounds, Feature, Header, Layer, Report, Segment, Tool, Toolpaths};
     let build = |a, b| {
-        let s = Segment { a, b, width: 0.45, filament: 0, feature: Feature::Top, seam_start: false };
+        let s = Segment { a, b, width: 0.45, z_top: 0.2, height: 0.2, filament: 0, feature: Feature::Top, seam_start: false };
         let mut p = Toolpaths {
             layers: vec![Layer { z_top: 0.2, height: 0.2, segments: vec![s], ..Default::default() }],
             tools: vec![Tool::default()],
@@ -126,4 +126,161 @@ fn a_line_looks_the_same_in_both_directions() {
             assert!((x[0] - y[0]).hypot(x[1] - y[1]) < 0.1, "{a:?} to {b:?}: {x:?} and {y:?}");
         }
     }
+}
+
+/// One 0.2 mm layer of many parallel lines, each printed twice in the same place: a sublayer of filament 0 and a
+/// sublayer of filament 1. Every solid voxel takes one of them at random, with odds equal to their heights.
+#[test]
+fn sublayers_share_the_voxels_by_height() {
+    use layerlens_toolpath::{Bounds, Feature, Header, Layer, Report, Segment, Toolpaths};
+
+    let build = |first: (u8, f32), second: (u8, f32)| -> voxel::Volume {
+        let mut segments = Vec::new();
+        for j in 0..20 {
+            let y = 1.0 + j as f32;
+            for (filament, z_top, height) in [(first.0, first.1, first.1), (second.0, 0.2, second.1)] {
+                segments.push(Segment {
+                    a: [1.0, y],
+                    b: [19.0, y],
+                    width: 0.45,
+                    z_top,
+                    height,
+                    filament,
+                    feature: Feature::OuterWall,
+                    seam_start: false,
+                });
+            }
+        }
+        let mut p = Toolpaths {
+            layers: vec![Layer { z_top: 0.2, height: 0.2, segments, ..Default::default() }],
+            tools: vec![layerlens_toolpath::Tool::default(); 2],
+            header: Header { nozzle_diameter: 0.4, ..Default::default() },
+            bounds: Bounds::EMPTY,
+            model_bounds: Bounds::EMPTY,
+            report: Report::default(),
+            motion: None,
+        };
+        p.update_bounds();
+        voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build")
+    };
+
+    let solid_per_filament = |v: &voxel::Volume| {
+        let mut c = [0usize; 2];
+        for &a in &v.attrs {
+            if a & voxel::SHELL == 0 {
+                c[(a & 0xF) as usize] += 1;
+            }
+        }
+        c
+    };
+
+    // The thin sublayer (0.05 of 0.2) takes its share of the voxels: 0.25 ± 0.05.
+    let v = build((0, 0.15), (1, 0.05));
+    let c = solid_per_filament(&v);
+    let total = c[0] + c[1];
+    assert!(total > 1000, "only {total} solid voxels");
+    let share = c[1] as f32 / total as f32;
+    assert!((share - 0.25).abs() < 0.05, "the thin sublayer took {share} of the voxels");
+
+    // Building twice gives identical attrs.
+    let v2 = build((0, 0.15), (1, 0.05));
+    assert_eq!(v.attrs, v2.attrs);
+
+    // Swapping the order of the two passes still gives the thin one its share.
+    let v3 = build((1, 0.05), (0, 0.15));
+    let c3 = solid_per_filament(&v3);
+    let share3 = c3[1] as f32 / (c3[0] + c3[1]) as f32;
+    assert!((share3 - 0.25).abs() < 0.05, "swapped: the thin sublayer took {share3}");
+}
+
+/// Three sublayers of one 0.2 mm layer (0.05, 0.05 and 0.10 mm), each pass drawn twice in a row: six segments
+/// cover every cell, and every sublayer shows with odds equal to its height — 0.25 / 0.25 / 0.50.
+#[test]
+fn three_sublayers_share_the_voxels_by_height() {
+    use layerlens_toolpath::{Bounds, Feature, Header, Layer, Report, Segment, Toolpaths};
+
+    let mut segments = Vec::new();
+    for j in 0..20 {
+        let y = 1.0 + j as f32;
+        // Each pass twice in a row: filament 0 and 1 at 0.05 mm, filament 2 at 0.10 mm.
+        for (filament, z_top, height) in [(0, 0.05, 0.05), (0, 0.05, 0.05), (1, 0.10, 0.05), (1, 0.10, 0.05), (2, 0.20, 0.10), (2, 0.20, 0.10)] {
+            segments.push(Segment {
+                a: [1.0, y],
+                b: [19.0, y],
+                width: 0.45,
+                z_top,
+                height,
+                filament,
+                feature: Feature::OuterWall,
+                seam_start: false,
+            });
+        }
+    }
+    let mut p = Toolpaths {
+        layers: vec![Layer { z_top: 0.2, height: 0.2, segments, ..Default::default() }],
+        tools: vec![layerlens_toolpath::Tool::default(); 3],
+        header: Header { nozzle_diameter: 0.4, ..Default::default() },
+        bounds: Bounds::EMPTY,
+        model_bounds: Bounds::EMPTY,
+        report: Report::default(),
+        motion: None,
+    };
+    p.update_bounds();
+    let v = voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build");
+
+    let mut c = [0usize; 3];
+    for &a in &v.attrs {
+        if a & voxel::SHELL == 0 {
+            c[(a & 0xF) as usize] += 1;
+        }
+    }
+    let total = c.iter().sum::<usize>();
+    assert!(total > 1000, "only {total} solid voxels");
+    for (i, want) in [(0, 0.25), (1, 0.25), (2, 0.50)] {
+        let share = c[i] as f32 / total as f32;
+        assert!((share - want).abs() < 0.03, "filament {i} took {share} of the voxels, want {want}");
+    }
+}
+
+/// The same lines at full height: nothing to sample, every solid voxel carries the filament drawn last.
+#[test]
+fn full_height_segments_take_the_voxel() {
+    use layerlens_toolpath::{Bounds, Feature, Header, Layer, Report, Segment, Toolpaths};
+
+    let mut segments = Vec::new();
+    for j in 0..20 {
+        let y = 1.0 + j as f32;
+        for filament in [0, 1] {
+            segments.push(Segment {
+                a: [1.0, y],
+                b: [19.0, y],
+                width: 0.45,
+                z_top: 0.2,
+                height: 0.2,
+                filament,
+                feature: Feature::OuterWall,
+                seam_start: false,
+            });
+        }
+    }
+    let mut p = Toolpaths {
+        layers: vec![Layer { z_top: 0.2, height: 0.2, segments, ..Default::default() }],
+        tools: vec![layerlens_toolpath::Tool::default(); 2],
+        header: Header { nozzle_diameter: 0.4, ..Default::default() },
+        bounds: Bounds::EMPTY,
+        model_bounds: Bounds::EMPTY,
+        report: Report::default(),
+        motion: None,
+    };
+    p.update_bounds();
+    let v = voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build");
+
+    let mut c = [0usize; 2];
+    for &a in &v.attrs {
+        if a & voxel::SHELL == 0 {
+            c[(a & 0xF) as usize] += 1;
+        }
+    }
+    assert_eq!(c[0], 0, "the first pass still shows");
+    assert!(c[1] > 1000, "the last pass draws only {} voxels", c[1]);
 }

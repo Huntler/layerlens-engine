@@ -16,13 +16,15 @@ const MAX_ERROR: f32 = 0.3;
 /// The share of a layer's height its beads may lose at most; the width takes up the rest, so the volume stays.
 const MIN_HEIGHT: f32 = 0.3;
 
-/// What one layer does to its beads: the sideways shift of the nozzle and its height error.
+/// What one layer does to its beads: the sideways shift of the nozzle, its height error, and its own Z.
 #[derive(Clone, Copy)]
 struct Step {
     /// The sideways shift of the whole layer, mm.
     shift: [f32; 2],
     /// How far the nozzle sits too high (or too low) on this layer, mm.
     error: f32,
+    /// The layer's Z: its top and its height, mm.
+    layer: [f32; 2],
 }
 
 /// Moves every bead onto the layer the machine really laid: sideways with the lead screw, and a little taller or
@@ -37,7 +39,7 @@ pub(crate) fn apply(print: &mut BeadPrint, cfg: &SimConfig) {
         let i = bead.layer as usize;
         let Some(step) = steps.get(i) else { return };
         let below = if i > 0 { steps[i - 1].error } else { 0.0 };
-        *bead = moved(bead, step.shift, step.error, below);
+        *bead = moved(bead, *step, below);
     });
 }
 
@@ -50,7 +52,11 @@ fn steps(print: &BeadPrint, cfg: &SimConfig, k: f32) -> Vec<Step> {
         .layers
         .iter()
         .enumerate()
-        .map(|(i, layer)| Step { shift: [shift(layer[0])[0] - base[0], shift(layer[0])[1] - base[1]], error: error(i, layer[1], cfg, k) })
+        .map(|(i, layer)| Step {
+            shift: [shift(layer[0])[0] - base[0], shift(layer[0])[1] - base[1]],
+            error: error(i, layer[1], cfg, k),
+            layer: *layer,
+        })
         .collect()
 }
 
@@ -73,15 +79,31 @@ fn error(i: usize, height: f32, cfg: &SimConfig, k: f32) -> f32 {
     e.clamp(-limit, limit)
 }
 
-/// A bead where the machine really put it: shifted sideways, its top following this layer's height error and its
-/// bottom the one below's.
-fn moved(bead: &Bead, shift: [f32; 2], error: f32, below: f32) -> Bead {
-    let dz = 0.5 * (error + below);
-    let dh = error - below;
-    let end = |p: [f32; 3]| [p[0] + shift[0], p[1] + shift[1], p[2] + dz];
+/// A bead where the machine really put it: shifted sideways; its bottom moves by the height error of the layer below
+/// and its top by this layer's, each in proportion to where that end sits in the layer, so the sublayers of one
+/// layer still touch. A bead as high as its layer takes both errors in full.
+fn moved(bead: &Bead, step: Step, below: f32) -> Bead {
+    let full = (bead.height[0] - step.layer[1]).abs() < 1e-4;
+    // A bead as high as its layer takes both errors in full.
+    let (oa, ob) = if full {
+        (below, step.error)
+    } else {
+        let off = |t: f32| below + (step.error - below) * t;
+        (off(share_at(bead.a[2] - 0.5 * bead.height[0], step.layer)), off(share_at(bead.a[2] + 0.5 * bead.height[0], step.layer)))
+    };
+    let dz = 0.5 * (ob + oa);
+    let end = |p: [f32; 3]| [p[0] + step.shift[0], p[1] + step.shift[1], p[2] + dz];
+    let dh = ob - oa;
     let [wa, ha] = fit(bead.width[0], bead.height[0], dh);
     let [wb, hb] = fit(bead.width[1], bead.height[1], dh);
     Bead { a: end(bead.a), b: end(bead.b), width: [wa, wb], height: [ha, hb], ..*bead }
+}
+
+/// The share of the layer's height that `z` lies at, clamped to 0…1.
+fn share_at(z: f32, layer: [f32; 2]) -> f32 {
+    let [z_top, h] = layer;
+    let t = (z - (z_top - h)) / h;
+    if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) }
 }
 
 /// One end of a bead that grows or shrinks by `dh`: the height never falls below 30 % of what it was and the width
@@ -188,6 +210,34 @@ mod tests {
             assert!(now.height[0] >= MIN_HEIGHT * was.height[0] - 1e-6, "height {}", now.height[0]);
             assert!(now.width[0] > 0.0 && now.height[0] > 0.0 && now.a[2].is_finite());
         }
+    }
+
+    /// One layer of two 0.1 mm sublayer beads stacked over a 0.2 mm layer: they must still touch after `apply`.
+    #[test]
+    fn sublayers_of_one_layer_still_touch() {
+        let bead = |y: f32, z: f32, height: f32, layer: u16| Bead {
+            a: [0.0, y, z],
+            b: [10.0, y, z],
+            width: [0.45, 0.45],
+            height: [height, height],
+            joint: [0.0; 2],
+            layer,
+            filament: 0,
+            feature: 0,
+            flags: 0,
+            gloss: 128,
+        };
+        let mut print = BeadPrint {
+            beads: vec![bead(0.0, 0.1, HEIGHT, 0), bead(0.0, 0.25, HEIGHT / 2.0, 1), bead(0.0, 0.35, HEIGHT / 2.0, 1)],
+            layer_starts: vec![0, 1, 3],
+            layers: vec![[0.2, HEIGHT], [0.4, HEIGHT]],
+            layer_time: vec![0.2; 2],
+        };
+        apply(&mut print, &config(1.0, 7));
+        let (lo, hi) = (&print.beads[1], &print.beads[2]);
+        let top = lo.a[2] + lo.height[0] / 2.0;
+        let bottom = hi.a[2] - hi.height[0] / 2.0;
+        assert!((top - bottom).abs() < 1e-5, "the sublayers do not touch: {top} vs {bottom}");
     }
 
     #[test]

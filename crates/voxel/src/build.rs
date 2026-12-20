@@ -284,18 +284,66 @@ fn dist_seg(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     (q[0] * q[0] + q[1] * q[1]).sqrt()
 }
 
+/// One rasterised layer's scratch: edge distance, 4 × 4 coverage, covering segment per cell, and — only when the
+/// layer has sublayers — their reservoir weights.
 struct Scratch<'a> {
     rect: Rect,
     edge: &'a mut [f32],
     cover: &'a mut [u16],
     seg_c: &'a mut [u32],
     seg_a: &'a mut [u32],
+    /// Reservoir weight of `seg_c`, one per cell; empty when the layer has no segment thinner than the layer.
+    weight_c: &'a mut [f32],
+    /// Reservoir weight of `seg_a`, one per cell; empty like `weight_c`.
+    weight_a: &'a mut [f32],
+    /// The layer index: part of the random number of every cell.
+    li: usize,
 }
 
-/// Draws one stadium footprint into the layer scratch: edge distance, 4 × 4 coverage, covering segment.
-fn draw_segment(sc: &mut Scratch<'_>, g: &Grid, k: u32, s: &layerlens_toolpath::Segment, foot: f32) {
+/// The splitmix64 finaliser.
+fn mix64(z: u64) -> u64 {
+    let z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The random number of cell `(x, y)` for segment `k` on layer `li`, as a share of 1: a pure hash of the four
+/// numbers, so the volume stays deterministic and independent of the thread count.
+fn cell_rand(x: u32, y: u32, li: u32, k: u32) -> f32 {
+    let mut h = 0x2545_F491_4F6C_DD1D;
+    for v in [x as u64, y as u64, li as u64, k as u64] {
+        h = mix64(h ^ v);
+    }
+    (h >> 40) as f32 / 16_777_216.0
+}
+
+/// Stores `k` as the covering segment of one cell of one store. A segment as high as its layer always takes the
+/// cell and clears the weight; a thinner one (a sublayer) takes it with the odds `h / (weight + h)` and always
+/// adds `h` to the weight, so every sublayer of a cell shows with odds of its height. Without a weight — no
+/// thinner segment in the layer — the cell simply takes the segment.
+fn take(seg: &mut u32, k: u32, weight: Option<&mut f32>, rand: f32, h: f32, full: bool) {
+    let Some(w) = weight else {
+        *seg = k;
+        return;
+    };
+    if full {
+        *seg = k;
+        *w = 0.0;
+    } else {
+        if *w == 0.0 || rand < h / (*w + h) {
+            *seg = k;
+        }
+        *w += h;
+    }
+}
+
+/// Draws one stadium footprint into the layer scratch: edge distance, 4 × 4 coverage, covering segment. A segment
+/// as high as its layer always takes the cell; a thinner one (a sublayer) takes it with odds of its height over the
+/// weight so far, so the sublayers of a cell share it with odds of their heights.
+fn draw_segment(sc: &mut Scratch<'_>, g: &Grid, k: u32, s: &layerlens_toolpath::Segment, layer: &Layer, foot: f32) {
     let r = g.r;
     let rect = sc.rect;
+    let full = s.height >= layer.height;
     // Cells fully inside or outside skip the sub-samples.
     let quick = 0.54 * r;
     let hw = s.width * foot * 0.5;
@@ -317,7 +365,9 @@ fn draw_segment(sc: &mut Scratch<'_>, g: &Grid, k: u32, s: &layerlens_toolpath::
                 sc.edge[c] = inner;
             }
             if inner >= 0.0 {
-                sc.seg_c[c] = k;
+                let w = sc.weight_c.get_mut(c);
+                let rand = if w.is_some() && !full { cell_rand(i as u32, j as u32, sc.li as u32, k) } else { 0.0 };
+                take(&mut sc.seg_c[c], k, w, rand, s.height, full);
             }
             let bits: u16 = if inner >= quick {
                 0xFFFF
@@ -335,7 +385,9 @@ fn draw_segment(sc: &mut Scratch<'_>, g: &Grid, k: u32, s: &layerlens_toolpath::
             };
             if bits != 0 {
                 sc.cover[c] |= bits;
-                sc.seg_a[c] = k;
+                let w = sc.weight_a.get_mut(c);
+                let rand = if w.is_some() && !full { cell_rand(i as u32, j as u32, sc.li as u32, k) } else { 0.0 };
+                take(&mut sc.seg_a[c], k, w, rand, s.height, full);
             }
         }
     }
@@ -387,6 +439,12 @@ fn close_pinholes(rect: Rect, occ: &mut [u64], edge: &mut [f32], seg_a: &mut [u3
     }
 }
 
+/// The reservoir weights of the two covering stores, one per cell; empty unless the layer has a segment thinner
+/// than the layer, so an ordinary print keeps the old path and costs nothing.
+fn sublayer_weights(segs: &[layerlens_toolpath::Segment], layer: &Layer, n: usize) -> (Vec<f32>, Vec<f32>) {
+    if segs.iter().any(|s| s.height < layer.height) { (vec![0.0; n], vec![0.0; n]) } else { (Vec::new(), Vec::new()) }
+}
+
 fn rasterize(layer: &Layer, li: usize, g: &Grid, opts: &BuildOptions) -> Slice {
     let r = g.r;
     let foot = if li == 0 && opts.elephant_foot { 1.03 } else { 1.0 };
@@ -416,12 +474,22 @@ fn rasterize(layer: &Layer, li: usize, g: &Grid, opts: &BuildOptions) -> Slice {
     let mut cover = vec![0u16; n];
     let mut seg_c = vec![NONE; n];
     let mut seg_a = vec![NONE; n];
+    let (mut weight_c, mut weight_a) = sublayer_weights(segs, layer, n);
     let mut seam = vec![false; n];
     // 4 × 4 sub-samples per voxel (spec: at least 2 × 2).
 
-    let mut sc = Scratch { rect, edge: &mut edge, cover: &mut cover, seg_c: &mut seg_c, seg_a: &mut seg_a };
+    let mut sc = Scratch {
+        rect,
+        edge: &mut edge,
+        cover: &mut cover,
+        seg_c: &mut seg_c,
+        seg_a: &mut seg_a,
+        weight_c: &mut weight_c,
+        weight_a: &mut weight_a,
+        li,
+    };
     for (k, s) in segs.iter().enumerate() {
-        draw_segment(&mut sc, g, k as u32, s, foot);
+        draw_segment(&mut sc, g, k as u32, s, layer, foot);
     }
     // Seams: within w of the first point of each wall loop.
     for s in segs.iter().filter(|s| s.seam_start) {

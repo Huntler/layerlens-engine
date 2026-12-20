@@ -161,6 +161,10 @@ pub struct Segment {
     pub b: [f32; 2],
     /// Line width in mm.
     pub width: f32,
+    /// Top of the line in mm; below its layer's top for a lower sublayer.
+    pub z_top: f32,
+    /// Height of the line in mm, at most its layer's.
+    pub height: f32,
     /// Filament (tool) index, 0…15.
     pub filament: u8,
     /// Slicer feature.

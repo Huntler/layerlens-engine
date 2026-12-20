@@ -18,6 +18,8 @@ const FW_RETRACT_FEED: f32 = 40.0;
 struct LayerBuild {
     z_comment: Option<f32>,
     h_comment: Option<f32>,
+    /// The latest height comment of the layer: the sublayers of one layer each write their own.
+    h_now: Option<f32>,
     z_extrude_max: Option<f32>,
     segments: Vec<Segment>,
     /// Index of the move that deposited each segment, in [`Motion::moves`]; only filled with the motion log on.
@@ -182,6 +184,7 @@ impl Interp<'_> {
                     if l.h_comment.is_none() {
                         l.h_comment = Some(h);
                     }
+                    l.h_now = Some(h);
                 }
             }
             Cmd::Width(w) => {
@@ -371,7 +374,7 @@ impl Interp<'_> {
         let logging = self.log.is_some();
         let len = dist2(a, b);
         let nozzle = self.header.nozzle_diameter;
-        let h = self.cur().h_comment.or(self.header.layer_height).unwrap_or(0.2).max(0.01) as f64;
+        let h = self.cur().h_now.or(self.header.layer_height).unwrap_or(0.2).max(0.01) as f64;
         let width = match self.width_comment.filter(|_| !self.opts.width_from_e) {
             Some(w) => w,
             None => {
@@ -404,7 +407,16 @@ impl Interp<'_> {
         let tool = self.tool;
         let l = self.cur();
         l.z_extrude_max = Some(l.z_extrude_max.map_or(z, |m| m.max(z)));
-        l.segments.push(Segment { a: [a[0] as f32, a[1] as f32], b: [b[0] as f32, b[1] as f32], width, filament: tool, feature, seam_start });
+        l.segments.push(Segment {
+            a: [a[0] as f32, a[1] as f32],
+            b: [b[0] as f32, b[1] as f32],
+            width,
+            z_top: z,
+            height: l.h_now.unwrap_or(f32::INFINITY),
+            filament: tool,
+            feature,
+            seam_start,
+        });
         if logging {
             l.segment_moves.push(mv);
         }
@@ -485,7 +497,7 @@ impl Interp<'_> {
         // The move indices travel with their segments through the sorting and merging above.
         let mut segment_moves: Vec<Vec<u32>> = Vec::with_capacity(merged.len());
         let mut prev = 0.0f32;
-        for l in merged {
+        for mut l in merged {
             let z = ztop(&l);
             // Trust the slicer's height unless it would overlap the previous layer.
             let gap = z - prev;
@@ -494,6 +506,19 @@ impl Interp<'_> {
                 _ => gap,
             }
             .clamp(0.01, 2.0);
+            // Fit every segment into the layer: one as high as the layer takes its Z exactly; a thinner one (a
+            // sublayer of mixed filaments) keeps its own height, inside the layer.
+            for s in &mut l.segments {
+                if s.height >= h - 1e-3 {
+                    s.height = h;
+                    s.z_top = z;
+                } else {
+                    s.height = s.height.max(0.01);
+                    // clamp panics when its bounds are the wrong way round; keep them ordered and NaN out.
+                    let lo = (z - h + s.height).min(z);
+                    s.z_top = if s.z_top.is_nan() { z } else { s.z_top.clamp(lo, z) };
+                }
+            }
             segment_moves.push(l.segment_moves);
             layers.push(Layer { z_top: z, height: h, segments: l.segments, time_s: l.time_s as f32, travels: l.travels });
             prev = z;
@@ -665,6 +690,33 @@ mod tests {
             }
         }
         assert_eq!(p.report.estimated_widths, 0);
+    }
+
+    #[test]
+    fn sublayers_keep_their_own_z_and_height() {
+        // One 0.2 mm layer printed as two thin passes with different filaments, plus infill and a wipe tower line.
+        let g = "; nozzle_diameter = 0.4\nG90\nM83\n\
+                 ;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n;TYPE:External perimeter\n\
+                 G1 X0 Y0 Z0.2 F1200\nG1 X10 Y0 E0.5\n\
+                 ;LAYER_CHANGE\n;Z:0.4\n;HEIGHT:0.2\n;TYPE:External perimeter\n\
+                 ;LAYER_HEIGHT:0.102\nT0\nG1 X0 Y0 Z0.302\nG1 X10 Y0 E0.3\n\
+                 ;LAYER_HEIGHT:0.098\nT1\nG1 X10 Y10 Z0.4\nG1 X0 Y10 E0.3\n\
+                 ;LAYER_HEIGHT:0.2\n;TYPE:Internal infill\nG1 X5 Y5 Z0.4\nG1 X5 Y15 E0.3\n\
+                 ;LAYER_HEIGHT:0.4\n;TYPE:Wipe tower\nG1 X50 Y50 Z0.4\nG1 X55 Y50 E0.3\n";
+        let p = read(g);
+        assert_eq!(p.layers.len(), 2, "the sublayers stay inside their layer");
+        let l = &p.layers[1];
+        assert_eq!(l.segments.len(), 4);
+        let (t0, t1, infill, wipe) = (&l.segments[0], &l.segments[1], &l.segments[2], &l.segments[3]);
+        // The two wall passes keep their own height and Z.
+        assert!((t0.height - 0.102).abs() < 1e-4 && (t0.z_top - 0.302).abs() < 1e-4, "{t0:?}");
+        assert!((t1.height - 0.098).abs() < 1e-4 && (t1.z_top - 0.4).abs() < 1e-4, "{t1:?}");
+        // Together they fill the layer, the lower one's top meeting the upper one's bottom.
+        assert!((t0.height + t1.height - 0.2).abs() < 1e-3);
+        assert!((t0.z_top - (t1.z_top - t1.height)).abs() < 1e-3);
+        // Infill and wipe tower take the layer's Z exactly.
+        assert_eq!((infill.z_top, infill.height), (l.z_top, l.height));
+        assert_eq!((wipe.z_top, wipe.height), (l.z_top, l.height));
     }
 
     #[test]

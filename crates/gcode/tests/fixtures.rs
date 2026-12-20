@@ -50,6 +50,21 @@ fn bambu_multicolour_fox() {
 }
 
 #[test]
+fn segments_carry_their_layers_z() {
+    // A print without sublayers: every segment sits exactly in its layer.
+    let Some(path) = demo("cube-simple.gcode.3mf") else {
+        eprintln!("skipping: cube-simple not found");
+        return;
+    };
+    let p = gcode::read_path(&path, &Options::default(), &(), &Cancel::new()).expect("read");
+    for l in &p.layers {
+        for s in &l.segments {
+            assert_eq!((s.z_top, s.height), (l.z_top, l.height), "a segment left its layer");
+        }
+    }
+}
+
+#[test]
 fn synthetic_fixtures_roundtrip() {
     let g = gcode::synth::four_colour_fixture();
     let p = gcode::read_bytes(g.as_bytes(), &Options::default(), &(), &Cancel::new()).expect("read");

@@ -82,26 +82,37 @@ fn print_group(grid: &HeightGrid<'_>, from: u16, to: u16) -> Vec<Layer> {
     for (inset, feature) in [(1.5 * w, Feature::InnerWall), (0.5 * w, Feature::OuterWall)] {
         for points in contour::loops(&field, inset, 0.02 * grid.nozzle_mm) {
             let ends = points.iter().zip(points.iter().cycle().skip(1));
-            walls.extend(ends.map(|(&a, &b)| line(a, b, w, feature)));
+            walls.extend(ends.map(|(&a, &b)| (a, b, feature)));
         }
     }
     (from..to)
         .map(|k| {
             let filament = grid.swaps.iter().filter(|&&n| n <= k).count() as u8;
+            let z = Z { top: f32::from(k + 1) * grid.layer_mm, height: grid.layer_mm };
             // Where lines overlap, the voxeliser shows the last one: the perimeters.
-            let mut segments = under.clone();
-            infill(&field, &cells, w, k, &mut segments);
-            segments.extend_from_slice(&walls);
+            let mut segments: Vec<Segment> = under.iter().map(|&(a, b, lw, f)| line(a, b, lw, f, z)).collect();
+            infill(&field, &cells, w, k, z, &mut segments);
+            segments.extend(walls.iter().map(|&(a, b, f)| line(a, b, w, f, z)));
             for s in &mut segments {
                 s.filament = filament;
             }
-            Layer { z_top: f32::from(k + 1) * grid.layer_mm, height: grid.layer_mm, segments, ..Default::default() }
+            Layer { z_top: z.top, height: z.height, segments, ..Default::default() }
         })
         .collect()
 }
 
-fn line(a: [f32; 2], b: [f32; 2], width: f32, feature: Feature) -> Segment {
-    Segment { a, b, width, filament: 0, feature, seam_start: false }
+/// Where a layer sits in Z: its top and its height, both in mm.
+#[derive(Clone, Copy)]
+struct Z {
+    top: f32,
+    height: f32,
+}
+
+/// A line yet to become a segment: its ends, its width and its feature; the layer gives it its Z.
+type Line = ([f32; 2], [f32; 2], f32, Feature);
+
+fn line(a: [f32; 2], b: [f32; 2], width: f32, feature: Feature, z: Z) -> Segment {
+    Segment { a, b, width, filament: 0, feature, seam_start: false, z_top: z.top, height: z.height }
 }
 
 /// The cells printed on one layer, rows counted up from y = 0.
@@ -127,7 +138,7 @@ impl Cells {
 /// Lines one cell wide under everything else. They fill what is too narrow for a perimeter or lies between the lines:
 /// a run along x through every row, and runs along y where the row's run is short, because a chain of short runs would
 /// leave notches between its round ends. `r` is the radius of the outline's corners.
-fn coverage(cells: &Cells, w: f32, r: f32) -> Vec<Segment> {
+fn coverage(cells: &Cells, w: f32, r: f32) -> Vec<Line> {
     let ([nx, ny], [cw, ch]) = (cells.size, cells.cell);
     let mut out = Vec::new();
     let mut short = vec![false; nx * ny];
@@ -139,7 +150,7 @@ fn coverage(cells: &Cells, w: f32, r: f32) -> Vec<Segment> {
         for (from, to) in runs(nx, |i| cells.filled[row * nx + i]) {
             let (a, b) = (from as f32 * cw + gap(from), to as f32 * cw - gap(to - 1));
             let mid = (from + to) as f32 * cw / 2.0;
-            out.push(line([a.min(mid), y], [b.max(mid), y], ch, Feature::SolidInfill));
+            out.push(([a.min(mid), y], [b.max(mid), y], ch, Feature::SolidInfill));
             if (to - from) as f32 * cw < 2.0 * w {
                 short[row * nx + from..row * nx + to].fill(true);
             }
@@ -155,7 +166,7 @@ fn coverage(cells: &Cells, w: f32, r: f32) -> Vec<Segment> {
             let a = from as f32 * ch + if below { -ch / 2.0 } else { gap(from) };
             let b = to as f32 * ch + if above { ch / 2.0 } else { -gap(to - 1) };
             if b > a {
-                out.push(line([x, a], [x, b], cw, Feature::SolidInfill));
+                out.push(([x, a], [x, b], cw, Feature::SolidInfill));
             }
         }
     }
@@ -181,7 +192,7 @@ fn runs(n: usize, on: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
 
 /// Diagonal lines inside the perimeters, turned by 90° on every other layer. They run on under the inner perimeter, so
 /// no gap is left beside it.
-fn infill(field: &Field, cells: &Cells, w: f32, k: u16, out: &mut Vec<Segment>) {
+fn infill(field: &Field, cells: &Cells, w: f32, k: u16, z: Z, out: &mut Vec<Segment>) {
     let inset = 1.5 * w;
     // A hair wider than their distance, so nothing under them shows where two lines touch.
     let width = 1.002 * w;
@@ -214,7 +225,7 @@ fn infill(field: &Field, cells: &Cells, w: f32, k: u16, out: &mut Vec<Segment>) 
             match (d >= 0.0, start) {
                 (true, None) => start = Some(cross()),
                 (false, Some(from)) => {
-                    out.push(line(at(from), at(cross()), width, feature));
+                    out.push(line(at(from), at(cross()), width, feature, z));
                     start = None;
                 }
                 _ => {}

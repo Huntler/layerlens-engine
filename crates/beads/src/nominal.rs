@@ -36,25 +36,28 @@ pub fn nominal(paths: &Toolpaths) -> BeadPrint {
     }
 }
 
-/// The beads of one layer.
+/// The beads of one layer: one per segment, at the segment's own Z and height, so the sublayers of one layer stay
+/// apart.
 fn layer_beads(index: usize, layer: &Layer) -> Vec<Bead> {
-    let zc = layer.z_top - layer.height * 0.5;
     let flags = if index == 0 { FIRST } else { 0 };
     let mut beads: Vec<Bead> = layer
         .segments
         .iter()
         .filter(|s| s.length() >= MIN_LEN)
-        .map(|s| Bead {
-            a: [s.a[0], s.a[1], zc],
-            b: [s.b[0], s.b[1], zc],
-            width: [s.width, s.width],
-            height: [layer.height, layer.height],
-            joint: [0.0, 0.0],
-            layer: index.min(u16::MAX as usize) as u16,
-            filament: s.filament,
-            feature: s.feature as u8,
-            flags: flags | (SEAM * u8::from(s.seam_start)),
-            gloss: GLOSS,
+        .map(|s| {
+            let zc = s.z_top - s.height * 0.5;
+            Bead {
+                a: [s.a[0], s.a[1], zc],
+                b: [s.b[0], s.b[1], zc],
+                width: [s.width, s.width],
+                height: [s.height, s.height],
+                joint: [0.0, 0.0],
+                layer: index.min(u16::MAX as usize) as u16,
+                filament: s.filament,
+                feature: s.feature as u8,
+                flags: flags | (SEAM * u8::from(s.seam_start)),
+                gloss: GLOSS,
+            }
         })
         .collect();
     join(&mut beads);
@@ -66,7 +69,8 @@ fn layer_beads(index: usize, layer: &Layer) -> Vec<Bead> {
 pub fn join(beads: &mut [Bead]) {
     for i in 0..beads.len().saturating_sub(1) {
         let (cur, next) = (&beads[i], &beads[i + 1]);
-        if cur.filament != next.filament || cur.feature != next.feature {
+        // Only ends at the same Z can meet: a bead of one sublayer does not join to one of the other.
+        if cur.filament != next.filament || cur.feature != next.feature || cur.b[2] != next.a[2] {
             continue;
         }
         if length(cur) < JOIN_MIN_LEN || length(next) < JOIN_MIN_LEN {
@@ -102,4 +106,49 @@ fn turn(a: [f32; 2], b: [f32; 2]) -> f32 {
     let cross = a[0] * b[1] - a[1] * b[0];
     let dot = a[0] * b[0] + a[1] * b[1];
     cross.atan2(dot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nominal;
+    use layerlens_toolpath::{Bounds, Feature, Header, Layer, Report, Segment, Toolpaths};
+
+    /// Two segments of one 0.2 mm layer, end to end, as two sublayer passes: different Z and height.
+    #[test]
+    fn sublayer_segments_give_beads_their_own() {
+        let seg = |a: [f32; 2], b: [f32; 2], z_top: f32, height: f32| Segment {
+            a,
+            b,
+            width: 0.45,
+            z_top,
+            height,
+            filament: 0,
+            feature: Feature::OuterWall,
+            seam_start: false,
+        };
+        let layer = Layer {
+            z_top: 0.4,
+            height: 0.2,
+            segments: vec![seg([0.0, 0.0], [10.0, 0.0], 0.302, 0.102), seg([10.0, 0.0], [0.0, 0.0], 0.4, 0.098)],
+            ..Default::default()
+        };
+        let paths = Toolpaths {
+            layers: vec![layer],
+            tools: vec![],
+            header: Header::default(),
+            bounds: Bounds::EMPTY,
+            model_bounds: Bounds::EMPTY,
+            report: Report::default(),
+            motion: None,
+        };
+        let print = nominal(&paths);
+        assert_eq!(print.beads.len(), 2);
+        let (lo, hi) = (&print.beads[0], &print.beads[1]);
+        // Their own centre Z and their own height, not the layer's.
+        assert!((lo.a[2] - (0.302 - 0.051)).abs() < 1e-6, "{lo:?}");
+        assert!((hi.a[2] - (0.4 - 0.049)).abs() < 1e-6, "{hi:?}");
+        assert!((lo.height[0] - 0.102).abs() < 1e-6 && (hi.height[0] - 0.098).abs() < 1e-6);
+        // The shared end is not a joint: one sublayer does not join to the other.
+        assert_eq!((lo.joint[1], hi.joint[0]), (0.0, 0.0));
+    }
 }
