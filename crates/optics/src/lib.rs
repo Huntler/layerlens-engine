@@ -228,6 +228,12 @@ pub fn estimate_td(color: [u8; 3]) -> f32 {
     0.6 + 5.0 * l / 100.0
 }
 
+/// Estimates the TD of a translucent filament as three times [`estimate_td`]. The five measured Panchroma translucent
+/// PLAs lie at 2 to 4 times the estimate for solid colours.
+pub fn estimate_translucent_td(color: [u8; 3]) -> f32 {
+    3.0 * estimate_td(color)
+}
+
 /// Absorption per mm and channel: the brightest channel at the TD rate, darker channels faster.
 pub fn absorption(linear: [f32; 3], td_mm: f32) -> [f32; 3] {
     let base = -(0.05f32.ln()) / td_mm.max(0.01);
@@ -280,6 +286,13 @@ pub struct Library {
     pub filaments: Vec<Filament>,
 }
 
+/// Built-in filament presets.
+///
+/// The colours come from the makers' tables: Bambu Studio's colour table, Polymaker's wiki and Prusa's OpenPrintTag
+/// database. The TDs of Panchroma and Prusament are the makers' own, the others are community measurements. The Bambu
+/// translucent ones are estimates: the community lists only numbers near the end of the meter's scale, so PLA takes
+/// 21 mm, what Polymaker measures for unpigmented PLA, and PETG 44 mm, Prusament's transparent orange. Clear PETG
+/// reads 100, the end of the scale.
 const BUILTIN: &[(&str, &str, f32, bool, Surface)] = &[
     ("PLA Basic Jade White", "#FFFFFF", 5.6, false, Surface::Basic),
     ("PLA Basic Black", "#000000", 0.6, false, Surface::Basic),
@@ -303,6 +316,104 @@ const BUILTIN: &[(&str, &str, f32, bool, Surface)] = &[
     ("PLA Matte Marine Blue", "#0078BF", 0.5, false, Surface::Matte),
     ("PLA Matte Scarlet Red", "#DE4343", 1.8, false, Surface::Matte),
     ("PLA Matte Mandarin Orange", "#F99963", 3.0, false, Surface::Matte),
+    ("PLA Translucent Red", "#B50011", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Cherry Pink", "#F5B6CD", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Orange", "#F74E02", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Mellow Yellow", "#F5DBAB", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Light Jade", "#96D8AF", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Ice Blue", "#B8CDE9", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Blue", "#0047BB", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Teal", "#009FA1", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Purple", "#8344B0", 21.0, true, Surface::Translucent),
+    ("PLA Translucent Lavender", "#B8ACD6", 21.0, true, Surface::Translucent),
+    ("PETG Translucent Orange", "#FF911A", 44.0, true, Surface::Translucent),
+    ("PETG Translucent Light Blue", "#61B0FF", 44.0, true, Surface::Translucent),
+    ("PETG Translucent Clear", "#E4E7E5", 100.0, true, Surface::Translucent),
+    ("PETG Translucent Gray", "#8E8E8E", 44.0, true, Surface::Translucent),
+    ("PETG Translucent Olive", "#748C45", 44.0, true, Surface::Translucent),
+    ("PETG Translucent Teal", "#77EDD7", 44.0, true, Surface::Translucent),
+    ("PETG Translucent Brown", "#C9A381", 44.0, true, Surface::Translucent),
+    ("PETG Translucent Purple", "#D6ABFF", 44.0, true, Surface::Translucent),
+    ("PETG Translucent Pink", "#F9C1BD", 44.0, true, Surface::Translucent),
+    ("PLA Basic Pumpkin Orange", "#FF9016", 5.5, false, Surface::Basic),
+    ("PLA Basic Sunflower Yellow", "#FEC600", 4.8, false, Surface::Basic),
+    ("PLA Basic Gold", "#E4BD68", 3.5, false, Surface::Basic),
+    ("PLA Basic Bronze", "#847D48", 0.5, false, Surface::Basic),
+    ("PLA Basic Cocoa Brown", "#6F5034", 0.3, false, Surface::Basic),
+    ("PLA Basic Maroon Red", "#9D2235", 3.0, false, Surface::Basic),
+    ("PLA Basic Hot Pink", "#F5547C", 3.7, false, Surface::Basic),
+    ("PLA Basic Purple", "#5E43B7", 5.0, false, Surface::Basic),
+    ("PLA Basic Indigo Purple", "#482960", 2.0, false, Surface::Basic),
+    ("PLA Basic Cyan", "#0086D6", 8.0, false, Surface::Basic),
+    ("PLA Basic Turquoise", "#00B1B7", 1.6, false, Surface::Basic),
+    ("PLA Basic Mistletoe Green", "#3F8E43", 5.0, false, Surface::Basic),
+    ("PLA Basic Bright Green", "#BECF00", 4.0, false, Surface::Basic),
+    ("PLA Basic Silver", "#A6A9AA", 0.5, false, Surface::Basic),
+    ("PLA Matte Apple Green", "#C2E189", 1.2, false, Surface::Matte),
+    ("PLA Matte Caramel", "#AE835B", 1.5, false, Surface::Matte),
+    ("PLA Matte Dark Blue", "#042F56", 1.0, false, Surface::Matte),
+    ("PLA Matte Dark Brown", "#7D6556", 2.0, false, Surface::Matte),
+    ("PLA Matte Dark Chocolate", "#4D3324", 0.1, false, Surface::Matte),
+    ("PLA Matte Dark Green", "#68724D", 1.0, false, Surface::Matte),
+    ("PLA Matte Dark Red", "#BB3D43", 0.2, false, Surface::Matte),
+    ("PLA Matte Desert Tan", "#E8DBB7", 1.1, false, Surface::Matte),
+    ("PLA Matte Grass Green", "#61C680", 2.0, false, Surface::Matte),
+    ("PLA Matte Ice Blue", "#A3D8E1", 3.5, false, Surface::Matte),
+    ("PLA Matte Latte Brown", "#D3B7A7", 2.0, false, Surface::Matte),
+    ("PLA Matte Lemon Yellow", "#F7D959", 4.0, false, Surface::Matte),
+    ("PLA Matte Lilac Purple", "#AE96D4", 2.0, false, Surface::Matte),
+    ("PLA Matte Nardo Gray", "#757575", 1.5, false, Surface::Matte),
+    ("PLA Matte Plum", "#950051", 2.0, false, Surface::Matte),
+    ("PLA Matte Sakura Pink", "#E8AFCF", 2.4, false, Surface::Matte),
+    ("PLA Matte Sky Blue", "#56B7E6", 1.0, false, Surface::Matte),
+    ("PLA Matte Terracotta", "#B15533", 0.8, false, Surface::Matte),
+    ("PLA Silk+ Gold", "#F4A925", 3.0, false, Surface::Silk),
+    ("PLA Silk+ Silver", "#C8C8C8", 1.0, false, Surface::Silk),
+    ("PLA Silk+ Titan Gray", "#5F6367", 0.3, false, Surface::Silk),
+    ("PLA Silk+ White", "#FFFFFF", 5.0, true, Surface::Silk),
+    ("PLA Silk+ Champagne", "#F3CFB2", 3.7, true, Surface::Silk),
+    ("PLA Silk+ Rose Gold", "#BA9594", 0.9, false, Surface::Silk),
+    ("PLA Silk+ Pink", "#F7ADA6", 3.0, false, Surface::Silk),
+    ("PLA Silk+ Candy Red", "#D02727", 2.0, false, Surface::Silk),
+    ("PLA Silk+ Purple", "#8671CB", 1.0, false, Surface::Silk),
+    ("PLA Silk+ Blue", "#008BDA", 0.1, false, Surface::Silk),
+    ("PLA Silk+ Baby Blue", "#A8C6EE", 2.1, false, Surface::Silk),
+    ("PLA Silk+ Mint", "#96DCB9", 2.5, false, Surface::Silk),
+    ("PLA Silk+ Candy Green", "#018814", 0.2, false, Surface::Silk),
+    ("Panchroma Translucent Cyan", "#08ABFB", 8.0, false, Surface::Translucent),
+    ("Panchroma Translucent Magenta", "#D93B90", 7.8, false, Surface::Translucent),
+    ("Panchroma Translucent Yellow", "#F9ED3D", 14.0, false, Surface::Translucent),
+    ("Panchroma Translucent Grey", "#9199A4", 11.5, false, Surface::Translucent),
+    ("Panchroma Translucent Natural", "#E8E6D0", 21.0, false, Surface::Translucent),
+    ("Panchroma Silk Black", "#363538", 0.1, false, Surface::Silk),
+    ("Panchroma Silk Blue", "#4999C9", 1.3, false, Surface::Silk),
+    ("Panchroma Silk Brass", "#968162", 0.8, false, Surface::Silk),
+    ("Panchroma Silk Bronze", "#AF6B4C", 0.7, false, Surface::Silk),
+    ("Panchroma Silk Chrome", "#85898B", 0.3, false, Surface::Silk),
+    ("Panchroma Silk Gold", "#C49449", 2.2, false, Surface::Silk),
+    ("Panchroma Silk Green", "#55B687", 1.0, false, Surface::Silk),
+    ("Panchroma Silk Light Blue", "#4CC1CB", 1.9, false, Surface::Silk),
+    ("Panchroma Silk Lime", "#C4CF4C", 2.9, false, Surface::Silk),
+    ("Panchroma Silk Magenta", "#AA538E", 2.1, false, Surface::Silk),
+    ("Panchroma Silk Orange", "#EB6232", 3.0, false, Surface::Silk),
+    ("Panchroma Silk Peridot Green", "#7F865B", 0.1, false, Surface::Silk),
+    ("Panchroma Silk Quartz Pink", "#DBBBBB", 3.5, false, Surface::Silk),
+    ("Panchroma Silk Purple", "#786BB0", 1.2, false, Surface::Silk),
+    ("Panchroma Silk Red", "#C1443F", 1.3, false, Surface::Silk),
+    ("Panchroma Silk Rose", "#CF6076", 2.5, false, Surface::Silk),
+    ("Panchroma Silk Rose Gold", "#CBB0B1", 2.2, false, Surface::Silk),
+    ("Panchroma Silk Silver", "#BCC2C8", 2.4, false, Surface::Silk),
+    ("Panchroma Silk Teal", "#66C2B6", 1.8, false, Surface::Silk),
+    ("Panchroma Silk White", "#DFE4E4", 4.2, false, Surface::Silk),
+    ("Panchroma Silk Yellow", "#EEC810", 3.6, false, Surface::Silk),
+    ("Panchroma Silk Dark Blue", "#23599A", 0.6, false, Surface::Silk),
+    ("Panchroma Silk Gunmetal Grey", "#676B6A", 0.5, false, Surface::Silk),
+    ("Panchroma Silk Periwinkle", "#768EC7", 1.3, false, Surface::Silk),
+    ("Prusament PETG Clear", "#E4E7E5", 100.0, true, Surface::Translucent),
+    ("Prusament PETG Neon Green", "#A6EC5F", 75.0, false, Surface::Translucent),
+    ("Prusament PETG Orange Transparent", "#F17231", 44.2, false, Surface::Translucent),
+    ("Prusament PETG Ultramarine Blue", "#2B3B61", 8.2, false, Surface::Translucent),
+    ("Prusament PETG Carmine Red", "#B54230", 6.2, false, Surface::Translucent),
 ];
 
 /// The surface named in a preset name ("Bambu PLA Matte @BBL A1" → matte), if any.
@@ -356,32 +467,51 @@ impl Library {
 
     /// The closest filament by colour (ΔE2000 in CIELAB), with its distance.
     pub fn closest(&self, color: [u8; 3]) -> Option<(&Filament, f32)> {
-        let lab = linear_to_lab(srgb8_to_linear(color));
-        self.filaments.iter().map(|f| (f, delta_e2000(lab, linear_to_lab(f.linear())))).min_by(|a, b| a.1.total_cmp(&b.1))
+        self.closest_matching(color, |_| true)
     }
 
-    /// Builds the filament for a header colour: TD and surface from the closest library entry,
-    /// the colour from the header. Far from any entry, the TD is estimated from lightness and flagged.
+    /// The closest filament among the entries passing `want`, with its distance.
+    fn closest_matching(&self, color: [u8; 3], want: impl Fn(&Filament) -> bool) -> Option<(&Filament, f32)> {
+        let lab = linear_to_lab(srgb8_to_linear(color));
+        self.filaments.iter().filter(|f| want(f)).map(|f| (f, delta_e2000(lab, linear_to_lab(f.linear())))).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// The closest filament among the entries passing `want`, if it is within `SAME_FILAMENT_DE`.
+    fn closest_within(&self, color: [u8; 3], want: impl Fn(&Filament) -> bool) -> Option<&Filament> {
+        self.closest_matching(color, want).filter(|(_, de)| *de <= SAME_FILAMENT_DE).map(|(f, _)| f)
+    }
+
+    /// Builds the filament for a header colour: the colour from the header, TD and surface from the library.
+    /// `want` is the surface named in the header name, else `Surface::Basic`. First the closest entry of that surface
+    /// is taken if it is close enough (ΔE2000 ≤ `SAME_FILAMENT_DE`); else the closest entry with the same translucency,
+    /// so an opaque filament never takes the TD of a translucent one or the other way round. Otherwise
+    /// the TD is estimated from lightness and flagged, three times as much when `want` is translucent.
     pub fn resolve(&self, color: [u8; 3], header_name: Option<&str>) -> Filament {
-        match self.closest(color) {
-            Some((f, de)) if de <= SAME_FILAMENT_DE => Filament {
+        let want = header_name.and_then(surface_from_name).unwrap_or_default();
+        let same_surface = |f: &Filament| f.surface == want;
+        let same_translucency = |f: &Filament| (f.surface == Surface::Translucent) == (want == Surface::Translucent);
+        let hit = self.closest_within(color, same_surface).or_else(|| self.closest_within(color, same_translucency));
+        if let Some(f) = hit {
+            return Filament {
                 name: f.name.clone(),
                 color,
                 td_mm: f.td_mm,
                 surface: header_name.and_then(surface_from_name).unwrap_or(f.surface),
                 td_estimated: f.td_estimated,
                 source: Some("library".into()),
-            },
-            Some(_) => Filament {
+            };
+        }
+        if !self.filaments.is_empty() || want == Surface::Translucent {
+            return Filament {
                 name: header_name.map(str::to_string).unwrap_or_else(|| to_hex(color)),
                 color,
-                td_mm: estimate_td(color),
-                surface: header_name.and_then(surface_from_name).unwrap_or_default(),
+                td_mm: if want == Surface::Translucent { estimate_translucent_td(color) } else { estimate_td(color) },
+                surface: want,
                 td_estimated: true,
                 source: Some("header".into()),
-            },
-            None => Filament::from_color(header_name.unwrap_or("Filament"), color),
+            };
         }
+        Filament::from_color(header_name.unwrap_or("Filament"), color)
     }
 
     /// Parses a library from TOML.
@@ -470,6 +600,56 @@ mod tests {
         assert!(r.td_estimated);
         assert_eq!(r.name, "Purple");
         assert!((estimate_td([255, 255, 255]) - 5.6).abs() < 0.01);
+    }
+
+    #[test]
+    fn translucent_header_takes_the_translucent_entry() {
+        let lib = Library::builtin();
+        let r = lib.resolve([0x00, 0x47, 0xBB], Some("Bambu PLA Translucent @BBL X2D 0.4 nozzle"));
+        assert_eq!(r.name, "PLA Translucent Blue");
+        assert_eq!(r.surface, Surface::Translucent);
+        assert!((r.td_mm - 21.0).abs() < f32::EPSILON);
+        assert!(r.td_estimated);
+    }
+
+    #[test]
+    fn opaque_header_never_takes_a_translucent_td() {
+        let lib = Library::builtin();
+        // #B8CDE9 is exactly "PLA Translucent Ice Blue".
+        for header in [Some("Bambu PLA Basic @BBL X2D 0.4 nozzle"), None] {
+            let r = lib.resolve([0xB8, 0xCD, 0xE9], header);
+            assert_ne!(r.surface, Surface::Translucent);
+            assert!(r.td_mm < 10.0, "{}", r.td_mm);
+        }
+    }
+
+    #[test]
+    fn translucent_far_from_any_entry_is_estimated() {
+        let lib = Library::builtin();
+        let r = lib.resolve([0x76, 0xD9, 0xF4], Some("Bambu PLA Translucent @BBL X2D 0.4 nozzle"));
+        assert_eq!(r.surface, Surface::Translucent);
+        assert!(r.td_mm > 8.0, "{}", r.td_mm);
+    }
+
+    #[test]
+    fn white_follows_the_surface_in_the_header() {
+        let lib = Library::builtin();
+        let white = [0xFF, 0xFF, 0xFF];
+        assert_eq!(lib.resolve(white, Some("Bambu PLA Matte @BBL X1C")).name, "PLA Matte Ivory White");
+        assert_eq!(lib.resolve(white, Some("Bambu PLA Basic")).name, "PLA Basic Jade White");
+    }
+
+    #[test]
+    fn builtin_table_is_sane() {
+        let lib = Library::builtin();
+        let mut names: Vec<&str> = Vec::new();
+        for (name, hex, td, _, _) in BUILTIN {
+            assert!(!names.contains(name), "duplicate {name}");
+            names.push(name);
+            assert!(parse_hex(hex).is_some(), "bad hex {hex}");
+            assert!(*td > 0.0 && *td <= 100.0, "{name}: {td}");
+        }
+        assert_eq!(names.len(), lib.filaments.len());
     }
 
     #[test]
