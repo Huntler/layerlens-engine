@@ -23,6 +23,8 @@ const STILL: f32 = 10.0;
 const FAN: f32 = 40.0;
 /// Speed at which a surface has its neutral gloss, mm/s (estimated).
 const NEUTRAL_SPEED: f32 = 120.0;
+/// How far in from its edge a layer still shrinks against the one it is fused to, mm (estimated).
+const REACH: f32 = 10.0;
 /// Temperatures to take when the file names none, °C.
 const BED_C: f32 = 60.0;
 
@@ -62,7 +64,7 @@ pub(crate) fn cooling_s(material: &MaterialProps, width: f32, height: f32, fan: 
 }
 
 /// Per bead: how soft the plastic under it still is, 0 (cold or just set) to 1 (as hot as the nozzle), and how far it
-/// is above the temperature it ends at, K. `sinks`: how far the bead itself would sink before it sets if it hung in the
+/// is above the temperature it ends at, K, counted from where the plastic sets: softer plastic builds up no strain. `sinks`: how far the bead itself would sink before it sets if it hung in the
 /// air, 1 for PLA at its usual temperature with the fan.
 pub(crate) struct Warmth {
     pub soft: Vec<f32>,
@@ -113,7 +115,7 @@ pub(crate) fn warmth(print: &BeadPrint, laid: &[Laid], motion: &Motion, material
             };
             known = Some((key, sinks));
             out.sinks[i] = sinks;
-            out.above[i] = above;
+            out.above[i] = above.min((material.set_temp_c - base).max(0.0));
             out.soft[i] = ((base + above - material.set_temp_c) / (nozzle - material.set_temp_c).max(1.0)).clamp(0.0, 1.0);
         }
         for i in range {
@@ -140,7 +142,8 @@ pub(crate) fn gloss(print: &mut BeadPrint, laid: &[Laid], warmth: &Warmth, mater
 }
 
 /// Hot layers shrink more once they cool, so a layer that had less time than its neighbours ends up narrower: the line
-/// where Benchy's hull becomes its cabin.
+/// where Benchy's hull becomes its cabin. The layer is fused to the one below, so only the last [`REACH`] at its edges
+/// gives way: the step stays a few hundredths of a millimetre, however long the part is.
 pub(crate) fn shrink(print: &mut BeadPrint, warmth: &Warmth, materials: &[MaterialProps], paths: &Toolpaths, strength: f32) {
     let [cx, cy, _] = paths.model_bounds.center();
     let starts = print.layer_starts.clone();
@@ -159,11 +162,11 @@ pub(crate) fn shrink(print: &mut BeadPrint, warmth: &Warmth, materials: &[Materi
             sum += len * f64::from(warmth.above[first + i] * expansion);
             length += len;
         }
-        let keep = 1.0 - strength * (sum / length.max(1e-9)) as f32;
+        let strain = strength * (sum / length.max(1e-9)) as f32;
         for b in beads {
             for p in [&mut b.a, &mut b.b] {
-                p[0] = cx + (p[0] - cx) * keep;
-                p[1] = cy + (p[1] - cy) * keep;
+                p[0] -= strain * (p[0] - cx).clamp(-REACH, REACH);
+                p[1] -= strain * (p[1] - cy).clamp(-REACH, REACH);
             }
         }
     });
@@ -173,6 +176,70 @@ pub(crate) fn shrink(print: &mut BeadPrint, warmth: &Warmth, materials: &[Materi
 mod tests {
     use super::*;
     use crate::materials::PLA;
+    use layerlens_beads::Bead;
+    use layerlens_toolpath::Bounds;
+
+    /// Two layers of one bead each along X, from the centre to `x`.
+    fn wall(x: f32) -> (BeadPrint, Toolpaths) {
+        let bead = |layer: u16| {
+            let z = 0.2 * f32::from(layer) + 0.1;
+            Bead {
+                a: [0.0, 0.0, z],
+                b: [x, 0.0, z],
+                width: [0.42; 2],
+                height: [0.2; 2],
+                joint: [0.0; 2],
+                layer,
+                filament: 0,
+                feature: 0,
+                flags: 0,
+                gloss: 128,
+            }
+        };
+        let print =
+            BeadPrint { beads: vec![bead(0), bead(1)], layer_starts: vec![0, 1, 2], layers: vec![[0.2, 0.2], [0.4, 0.2]], layer_time: vec![1.0; 2] };
+        let bounds = Bounds { min: [-x, -1.0, 0.0], max: [x, 1.0, 0.4] };
+        let paths = Toolpaths {
+            layers: Vec::new(),
+            tools: Vec::new(),
+            header: Default::default(),
+            bounds,
+            model_bounds: bounds,
+            report: Default::default(),
+            motion: None,
+        };
+        (print, paths)
+    }
+
+    /// How far the ends of a cold and of a warm layer move in when they reach `x` mm from the centre.
+    fn moves_in(x: f32) -> [f32; 2] {
+        let (mut print, paths) = wall(x);
+        let warmth = Warmth { soft: vec![0.0; 2], above: vec![0.0, 35.0], sinks: vec![1.0; 2] };
+        shrink(&mut print, &warmth, &[PLA], &paths, 1.0);
+        [x - print.beads[0].b[0], x - print.beads[1].b[0]]
+    }
+
+    #[test]
+    fn a_warm_layer_steps_in_only_a_little_however_long_the_part() {
+        let strain = 35.0 * PLA.expansion_per_k;
+        for (x, gives) in [(5.0, 5.0), (30.0, REACH), (100.0, REACH)] {
+            let [cold, warm] = moves_in(x);
+            assert_eq!(cold, 0.0);
+            assert!((warm - strain * gives).abs() < 2e-5, "{x} mm: {warm}");
+            assert!(warm > 0.0 && warm < 0.03, "{x} mm: {warm}");
+        }
+    }
+
+    #[test]
+    fn plastic_above_its_setting_temperature_builds_up_no_strain() {
+        let (print, _) = wall(20.0);
+        let air = Air { bed_c: 25.0, air_c: 25.0, nozzle_c: Some(215.0) };
+        // The second layer lands at once, on plastic as hot as the nozzle.
+        let warmth = warmth(&print, &[Laid::default(); 2], &Motion::default(), &[PLA], &air);
+        assert_eq!(warmth.above[0], 0.0);
+        assert!((warmth.above[1] - (PLA.set_temp_c - 25.0)).abs() < 1e-3, "{}", warmth.above[1]);
+        assert!((warmth.soft[1] - 1.0).abs() < 1e-3, "{}", warmth.soft[1]);
+    }
 
     #[test]
     fn pla_cools_in_seconds() {
