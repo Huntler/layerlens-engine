@@ -1,7 +1,7 @@
 // The path tracer: camera rays, surface detail, shading, accumulation and the G-buffer.
 
 @group(1) @binding(1) var<storage, read_write> accum: array<vec4<f32>>;
-// RGB albedo sum; the fourth component is the pixel's sample count (adaptive sampling, PERFORMANCE.md item 4).
+// RGB albedo sum; the fourth component is the pixel's sample count (adaptive sampling).
 @group(1) @binding(2) var<storage, read_write> albedo_buf: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read_write> gbuf: array<vec4<f32>>;
 
@@ -642,7 +642,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, rng: ptr<function, Rng>, quick: bool, id
     return o;
 }
 
-// Adaptive sampling (PERFORMANCE.md item 4): pixels belong to 8 × 8 tiles, and a tile that has accumulated at
+// Adaptive sampling: pixels belong to 8 × 8 tiles, and a tile that has accumulated at
 // least `P.adapt.x` samples and whose per-pixel luminance error dropped below `P.adapt.y` (relative to its mean
 // luminance, floored at `P.adapt.z`) stops tracing, while noisy tiles keep going to the full sample count. The
 // per-pixel sample count lives in the albedo buffer's unused fourth component, so the filter and develop passes

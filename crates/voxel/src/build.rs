@@ -32,7 +32,7 @@ pub fn estimate_bytes(paths: &Toolpaths, r: f32) -> Estimate {
     let bz = (paths.layers.len() as u64).div_ceil(8);
     let grid = bx * by * bz * 4;
     let records = (voxels / 120).max(1);
-    // Two 512-bit masks per record (occupancy and solid), PERFORMANCE.md item 3.
+    // Two 512-bit masks per record (occupancy and solid).
     let masks = records * 128;
     let attrs = voxels * 4;
     Estimate { voxels, total: attrs + masks + records * 4 + grid * 2, attrs, largest_other: masks.max(grid) }

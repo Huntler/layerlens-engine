@@ -146,11 +146,69 @@ fn nothing_gets_below_the_plate() {
     }
 }
 
+/// At most this share of a print that works may fall.
+fn stays_whole(name: &str, most: f32) {
+    let Some(paths) = demo(name) else { return };
+    let fell = fallen(&run(&paths, &config(1.0)));
+    assert!(fell <= most, "{name}: {fell} fell");
+}
+
 #[test]
-fn prints_that_work_stay_whole() {
-    for (name, most) in [("cube-simple.gcode.3mf", 0.0), ("benchy-medium.gcode.3mf", 0.001), ("multi-color-big.gcode.3mf", 0.001)] {
-        let Some(paths) = demo(name) else { continue };
-        let fell = fallen(&run(&paths, &config(1.0)));
-        assert!(fell <= most, "{name}: {fell} fell");
+fn a_cube_stays_whole() {
+    stays_whole("cube-simple.gcode.3mf", 0.0);
+}
+
+#[test]
+fn a_benchy_stays_whole() {
+    stays_whole("benchy-medium.gcode.3mf", 0.001);
+}
+
+#[test]
+fn a_big_print_stays_whole() {
+    stays_whole("multi-color-big.gcode.3mf", 0.001);
+}
+
+/// A wall 20 mm long and 10 mm high, then a 10 mm line in the air 20 mm away from it. `next`: the nozzle then goes on with
+/// the wall, in the same layer or in the next one.
+fn beside(next: Option<bool>) -> Toolpaths {
+    let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM104 S220\nM106 S255\n");
+    let layer = |z: f32| format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\n;TYPE:Perimeter\nG1 Z{z:.1} F3000\n");
+    for l in 1..=50 {
+        g += &layer(l as f32 * 0.2);
+        g += "G1 X50 Y10 F6000\nG1 X50 Y30 E0.7 F3000\n";
     }
+    g += &layer(10.2);
+    g += "G1 X80 Y20 F6000\nG1 X70 Y20 E0.35 F1800\n";
+    if let Some(same) = next {
+        if !same {
+            g += &layer(10.4);
+        }
+        g += "G1 E-0.8 F1800\nG1 X50 Y10 F6000\nG1 E0.8 F1800\nG1 X50 Y30 E0.7 F3000\n";
+    }
+    read_bytes(g.as_bytes(), &options(), &(), &Cancel::new()).expect("parses")
+}
+
+/// A line in the air stays on the nozzle, which takes it to the next place where it sticks.
+#[test]
+fn a_line_in_the_air_goes_where_the_nozzle_goes() {
+    for method in [Method::Process, Method::Fast] {
+        for same in [true, false] {
+            let mut cfg = SimConfig { method, ..config(1.0) };
+            cfg.effects.warping = 0.0;
+            let print = run(&beside(Some(same)), &cfg);
+            let layer = if same { 50 } else { 51 };
+            let strand: Vec<&Bead> = print.beads.iter().filter(|b| b.flags & STRING != 0).collect();
+            assert!(!strand.is_empty() && strand.iter().all(|b| usize::from(b.layer) == layer), "{method:?} {same}: in another layer");
+            assert_eq!(print.layer(layer).iter().filter(|b| b.flags & STRING != 0).count(), strand.len());
+            let near = strand.iter().map(|b| (b.b[0] - 50.0).hypot(b.b[1] - 10.0).hypot(b.b[2] - 10.2)).fold(f32::INFINITY, f32::min);
+            assert!(near < 0.5, "{method:?} {same}: its end is {near} mm away from the wall");
+            for b in strand {
+                assert!((b.a[0] - 50.0).hypot(b.a[1] - 10.0) < 12.0 && b.a[2] > 0.5, "{method:?} {same}: left behind at {:?}", b.a);
+            }
+        }
+    }
+    // With nothing left to stick to it falls when the print is over.
+    let left = run(&beside(None), &config(1.0));
+    let low = left.beads.iter().filter(|b| b.flags & STRING != 0).map(|b| b.a[2]).fold(f32::INFINITY, f32::min);
+    assert!(low < 0.6, "it hangs at {low} mm");
 }

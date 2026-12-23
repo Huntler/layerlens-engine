@@ -3,7 +3,8 @@
 use layerlens_beads::{Part, trace};
 use rayon::prelude::*;
 
-use crate::{Finding, Kind, v3};
+use crate::defects::limits;
+use crate::{Finding, Kind, Severity, v3};
 
 /// Heights of the eye above the horizon to try, radians, and how many directions around.
 const HEIGHTS: [f32; 6] = [0.3, 0.6, 0.05, 1.0, 1.3, -0.35];
@@ -64,6 +65,13 @@ pub fn look(looks: &Looks, parts: &[Part], finding: &mut Finding) {
         } else if finding.kind != Kind::Fallen || finding.length < 200.0 {
             finding.severity = finding.severity.less();
         }
+    }
+    // Threads are one finding for the whole print: the share that is seen counts, and it is never better than
+    // hidden.
+    if finding.kind == Kind::Strings && !finding.hidden && !finding.spots.is_empty() {
+        let seen = finding.spots.iter().filter(|at| best(**at).2 > 0).count() as f32 / finding.spots.len() as f32;
+        let severity = Severity::of(finding.value * seen, limits(finding.kind)).unwrap_or(Severity::Minor);
+        finding.severity = finding.severity.min(severity.max(finding.severity.less()));
     }
 }
 

@@ -413,7 +413,7 @@ pub struct Still {
     pub samples: u32,
     /// Run the denoiser.
     pub denoise: bool,
-    /// Adaptive sampling (PERFORMANCE.md item 4): 8 × 8 tiles whose luminance has converged stop tracing while
+    /// Adaptive sampling: 8 × 8 tiles whose luminance has converged stop tracing while
     /// noisy tiles go on to `samples`; the same quality for fewer samples traced on average. Off by default.
     pub adaptive: bool,
 }

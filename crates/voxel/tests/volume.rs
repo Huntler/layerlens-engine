@@ -43,7 +43,7 @@ fn deterministic() {
 }
 
 /// The solid mask marks exactly the stored voxels without `SHELL`, and never a bit the occupancy mask misses
-/// (PERFORMANCE.md item 3: rays away from the origin trust it over the attributes).
+/// (rays away from the origin trust it over the attributes).
 #[test]
 fn solid_masks_match_the_attributes() {
     let g = gcode::synth::four_colour_fixture();

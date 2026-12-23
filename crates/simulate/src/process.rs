@@ -373,7 +373,7 @@ pub(crate) fn run(job: &Job, progress: &dyn Progress, cancel: &Cancel, show: &mu
         }
         shown = 0;
         let from = state.beads.len().min(state.first);
-        state.close(pass, &plain);
+        state.close(pass, &plain, n + 1 == passes.len());
         let m = pass.lines.last().map_or(0, |l| l[0] as usize);
         show(Laying { layer: pass.layer, beads: &state.beads[from..], complete: true, nozzle: job.motion.moves[m].to, time_s: job.plan[m].t0 });
     }
@@ -619,7 +619,7 @@ impl<'a> State<'a> {
     }
 
     /// The layer has cooled: it shrinks, and what hangs sags or falls. Then it is what the next layer is laid on.
-    fn close(&mut self, pass: &Pass, plain: &BeadPrint) {
+    fn close(&mut self, pass: &Pass, plain: &BeadPrint, end: bool) {
         let (job, l) = (self.job, pass.layer);
         self.end = None;
         let before = self.beads.split_off(self.first);
@@ -629,8 +629,8 @@ impl<'a> State<'a> {
         let mut moved = false;
         if let Some(fall) = &mut self.fall {
             let count = beads.len();
-            let (fell, laid, from) = fall.layer(&beads, &self.laid, l as u32, job.motion, job.materials, &job.air, job.cfg);
-            moved = fell.len() != count || fell.iter().any(|b| b.flags & STRING != 0);
+            let (fell, laid, from) = fall.layer(&beads, &self.laid, l as u32, job.motion, job.materials, &job.air, job.cfg, end);
+            moved = fell.len() != count || fall.carries() || fell.iter().any(|b| b.flags & STRING != 0);
             self.soft = from.iter().map(|i| self.soft[*i as usize]).collect();
             self.sinks = from.iter().map(|i| self.sinks[*i as usize]).collect();
             (beads, self.laid) = (fell, laid);

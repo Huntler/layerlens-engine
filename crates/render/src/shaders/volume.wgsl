@@ -112,8 +112,8 @@ fn voxel_in(e: u32, ix: i32, iy: i32, iz: i32) -> u32 {
 }
 
 // Whether the voxel holds plastic (not a shell), for a brick entry already known. Rays that only ask "is this
-// solid?" away from the origin can read this one word instead of the offset and the attribute (PERFORMANCE.md
-// item 3). It says nothing about hidden features or the layer clip; those still apply through `shown` when the
+// solid?" away from the origin can read this one word instead of the offset and the attribute.
+// It says nothing about hidden features or the layer clip; those still apply through `shown` when the
 // attribute is read at a hit.
 fn solid_in(e: u32, ix: i32, iy: i32, iz: i32) -> bool {
     let rec = (e - 1u) * 48u;
@@ -362,7 +362,7 @@ fn trace_volume(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, r
         if ty < tm { tm = ty; nax = 1u; }
         if tz < tm { tm = tz; nax = 2u; }
         // Away from the origin, coarse rays (shadows and bounces) only ask whether a voxel is solid: read the
-        // solid mask first and touch the offset and the attribute only at a hit (PERFORMANCE.md item 3). Hidden
+        // solid mask first and touch the offset and the attribute only at a hit. Hidden
         // features and the layer clip still apply through `shown` when the attribute is read.
         var a = EMPTY;
         if coarse && t > 1.5 * r && e != 0u && (e & BRICK_CORE) == 0u {

@@ -22,7 +22,7 @@ const SPOTS: usize = 10;
 const ROUND: f32 = 0.2146;
 
 /// The limits of minor, moderate and severe, in what [`Kind::describe`] counts (estimated).
-fn limits(kind: Kind) -> [f32; 3] {
+pub(crate) fn limits(kind: Kind) -> [f32; 3] {
     match kind {
         Kind::Fallen => [0.0, 0.3, 1.5],
         Kind::Lifted => [0.1, 0.3, 1.0],

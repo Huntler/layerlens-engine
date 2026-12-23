@@ -2,7 +2,7 @@
 //! reference (high-spp, undenoised). Reports mean/max ΔE2000 and the fraction of pixels within a small tolerance.
 //!
 //! `denoise_quality [name] [--ref N] [--spp 1,8,32,64] [--adaptive] [--save DIR]`. Lower mean ΔE = better denoiser.
-//! `--adaptive` applies adaptive sampling (PERFORMANCE.md item 4) to the measured stills; the reference stays
+//! `--adaptive` applies adaptive sampling to the measured stills; the reference stays
 //! uniform. `--save` keeps every rendered image (reference and measured) as PNGs for inspection.
 use std::time::Instant;
 

@@ -12,7 +12,7 @@
 
 fn tw() -> i32 { return i32(P.screen.x); }
 fn th() -> i32 { return i32(P.screen.y); }
-// The samples a pixel accumulated (the albedo buffer's fourth component). Adaptive sampling (PERFORMANCE.md item 4)
+// The samples a pixel accumulated (the albedo buffer's fourth component). Adaptive sampling
 // stops tiles at different counts, so every pass divides by the pixel's own count.
 fn npix(i: u32) -> f32 { return max(albedo_buf[i].w, 1.0); }
 fn pidx(x: i32, y: i32) -> u32 { return u32(y * tw() + x); }

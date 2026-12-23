@@ -85,7 +85,7 @@ pub(crate) struct Job {
     pub slices: (u32, u32),
     /// Run the develop pass (skipped while a sample is only partly traced).
     pub develop: bool,
-    /// Adaptive sampling (PERFORMANCE.md item 4): 8 × 8 tiles that converge stop tracing. Needs whole rows.
+    /// Adaptive sampling: 8 × 8 tiles that converge stop tracing. Needs whole rows.
     pub adaptive: bool,
 }
 
@@ -1096,7 +1096,7 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
                     first_sample: done,
                     spp,
                     // The develop blend trusts the filter more the fewer samples it saw; the floor of 384 keeps
-                    // short stills almost fully filtered (PERFORMANCE.md item 2) without touching counts ≥ 256.
+                    // short stills almost fully filtered without touching counts ≥ 256.
                     max_spp: ((spp_total.max(2) * 3).div_ceil(2)).max(384),
                     quick: false,
                     denoise: opts.denoise && last,
@@ -1184,7 +1184,7 @@ fn _assert_send_sync() {
     f::<Setting>();
 }
 
-/// Adaptive sampling knobs (PERFORMANCE.md item 4): the minimum samples a tile traces, the relative luminance
+/// Adaptive sampling knobs: the minimum samples a tile traces, the relative luminance
 /// tolerance it stops under, the luminance floor that keeps dark tiles honest and how many pixels over tolerance
 /// a tile may hold before it keeps tracing. Environment overrides let a run tune them without a rebuild (as with
 /// `debug_mode`).

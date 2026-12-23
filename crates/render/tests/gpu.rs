@@ -278,7 +278,7 @@ fn denoiser_helps_and_is_unbiased() {
     // Bias is a systematic shift: compare 4 × 4 averages so the raw image's remaining noise doesn't count as bias.
     let bias = mean_de(&downsample(&den256, 4), &downsample(&raw256, 4));
     assert!(bias < 0.5, "bias ΔE {bias:.3}");
-    // The same at low sample counts, where the filter carries more of the image (PERFORMANCE.md items 1 and 2).
+    // The same at low sample counts, where the filter carries more of the image.
     // Larger blocks average out the raw noise that is still there at 16 and 64 samples.
     for (spp, block) in [(16u32, 8u32), (64, 4)] {
         let raw =
@@ -290,7 +290,7 @@ fn denoiser_helps_and_is_unbiased() {
     }
 }
 
-/// Adaptive sampling (PERFORMANCE.md item 4): converged tiles stop tracing. The result is deterministic (A7),
+/// Adaptive sampling: converged tiles stop tracing. The result is deterministic (A7),
 /// differs from the uniform render at the same sample count (some tile did stop), and the denoised image stays
 /// within the A8 bias limit of the raw image at 32 and 64 samples, where tiles stop at different counts.
 #[test]

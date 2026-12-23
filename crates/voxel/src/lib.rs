@@ -238,7 +238,7 @@ pub struct Volume {
     /// Per record: 512-bit occupancy (bit `x + 8y + 64z`).
     pub masks: Vec<[u32; 16]>,
     /// Per record: 512-bit mask of the solid (non-`SHELL`) voxels, so rays that only ask "is this plastic?"
-    /// (shadows and bounces away from the origin) never read the offset or the attribute (PERFORMANCE.md item 3).
+    /// (shadows and bounces away from the origin) never read the offset or the attribute.
     pub solid_masks: Vec<[u32; 16]>,
     /// Per record: offset of its first attribute.
     pub offsets: Vec<u32>,

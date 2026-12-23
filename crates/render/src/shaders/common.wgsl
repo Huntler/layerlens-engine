@@ -58,14 +58,14 @@ fn hash_u(x: u32) -> u32 {
     return (w >> 22u) ^ w;
 }
 
-// Low-discrepancy sampling (PERFORMANCE.md item 1): a Kronecker sequence per dimension. Every random event in
+// Low-discrepancy sampling: a Kronecker sequence per dimension. Every random event in
 // the path has a fixed dimension (the DIM_ constants in trace.wgsl), so one dimension always plays the same
 // role on every pixel and sample. The value is a random offset per pixel and dimension plus the sample index
 // times a constant, wrapped into [0, 1). The random offsets keep it unbiased. Dimensions 0 to 15 are the R2
 // sequence (generalised golden ratios); dimensions 16 to 31 were added greedily so that the worst-case 2-D
 // discrepancy against all earlier dimensions stays low, no two constants sit close together, and every constant
 // keeps at least 0.15 from 0 and 1 (constants near 0 or 1 pair samples too closely at 2 and 3 samples).
-// One-off search, see PERFORMANCE.md.
+// Found in a one-off search.
 var<private> QMC_A: array<f32, 32> = array<f32, 32>(
     0.7548776662f, 0.5698402910f, 0.8285787868f, 0.6296793742f,
     0.3906954637f, 0.7178764344f, 0.9859366557f, 0.3189462379f,

@@ -14,6 +14,8 @@ const FREEZES: f32 = 6.5;
 const WIRE: [f32; 2] = [45.0, 255.0];
 /// How hard the melt springs back, Pa: with the viscosity it says how soon a bend stays (typical rubbery plateau).
 const SPRING: f32 = 3e5;
+/// The way from the rubbery to the solid state on cooling, K above the setting temperature (typical).
+const GLASSY: f32 = 20.0;
 /// How much a PLA line flows before it sets, at 215 °C with the fan in 25 °C air, 1/Pa: the neutral case.
 const USUAL: f32 = 9.95e-5;
 
@@ -68,6 +70,27 @@ impl Melt {
     /// How long a bend takes to become the new shape at this age, s.
     pub fn forgets(&self, age: f32) -> f32 {
         3.0 * 10f32.powf(viscosity(&self.material, self.temp(age))) / SPRING
+    }
+
+    /// How hard it springs back at this age, Pa: like rubber while it can still flow, and like the solid once it has set.
+    pub fn springs(&self, age: f32) -> f32 {
+        let above = (self.temp(age) - self.material.set_temp_c) / GLASSY;
+        if above >= 1.0 {
+            return SPRING;
+        }
+        let solid = (self.material.stiffness_gpa * 1e9).max(SPRING);
+        SPRING * (solid / SPRING).powf(1.0 - above.max(0.0))
+    }
+
+    pub fn density(&self) -> f32 {
+        self.material.density_g_cm3
+    }
+
+    /// How fast the melt at the nozzle is drawn out by the weight of `long` mm of strand as thick as itself, 1/s: three times
+    /// the viscosity resists being drawn.
+    pub fn creeps(&self, long: f32) -> f32 {
+        let pull = self.material.density_g_cm3 * 9.81 * long;
+        pull / (3.0 * 10f32.powf(viscosity(&self.material, self.nozzle)))
     }
 
     /// How far it sinks before it sets, 1 in the neutral case. A thread that only its own flow resists sinks by
