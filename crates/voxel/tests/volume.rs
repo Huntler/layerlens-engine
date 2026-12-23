@@ -109,6 +109,7 @@ fn a_line_looks_the_same_in_both_directions() {
             model_bounds: Bounds::EMPTY,
             report: Report::default(),
             motion: None,
+            objects: Vec::new(),
         };
         p.update_bounds();
         voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build")
@@ -159,6 +160,7 @@ fn sublayers_share_the_voxels_by_height() {
             model_bounds: Bounds::EMPTY,
             report: Report::default(),
             motion: None,
+            objects: Vec::new(),
         };
         p.update_bounds();
         voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build")
@@ -224,6 +226,7 @@ fn three_sublayers_share_the_voxels_by_height() {
         model_bounds: Bounds::EMPTY,
         report: Report::default(),
         motion: None,
+        objects: Vec::new(),
     };
     p.update_bounds();
     let v = voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build");
@@ -271,6 +274,7 @@ fn full_height_segments_take_the_voxel() {
         model_bounds: Bounds::EMPTY,
         report: Report::default(),
         motion: None,
+        objects: Vec::new(),
     };
     p.update_bounds();
     let v = voxel::build(&p, Resolution::Custom(0.1), &Budget::unlimited(), &(), &Cancel::new()).expect("build");

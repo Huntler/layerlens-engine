@@ -9,13 +9,16 @@
 
 mod bvh;
 mod nominal;
+mod part;
 mod shape;
 mod trace;
 
+use layerlens_toolpath::{Bounds, Feature};
 use rayon::prelude::*;
 
 pub use bvh::{BuildOptions, Bvh, GpuNode, Group, assemble, build, build_group};
 pub use nominal::{join, nominal};
+pub use part::{Part, Placement};
 pub use shape::{bead_hit, bead_normal, bead_sdf};
 pub use trace::{BeadHit, Cost, trace, trace_counted};
 
@@ -100,6 +103,41 @@ impl BeadPrint {
             bead.a = [a[0], a[1], bead.a[2]];
             bead.b = [b[0], b[1], bead.b[2]];
         });
+    }
+}
+
+impl BeadPrint {
+    /// The objects of a plate as prints of their own, one per box (see `Toolpaths::objects`): the beads whose middle lies
+    /// inside, seen from above, and in the smallest box where several overlap. What is taken off a print before it is
+    /// put together is left out: strings, wipe tower, skirt, brim and support.
+    pub fn split(&self, boxes: &[Bounds]) -> Vec<BeadPrint> {
+        /// Room for what the simulation moved, mm.
+        const MARGIN: f32 = 0.5;
+        let mut order: Vec<usize> = (0..boxes.len()).filter(|&i| !boxes[i].is_empty()).collect();
+        let area = |i: usize| boxes[i].size()[0] * boxes[i].size()[1];
+        order.sort_by(|&a, &b| area(a).total_cmp(&area(b)));
+        let owner = |bead: &Bead| {
+            let gone = matches!(Feature::from_id(bead.feature), Feature::WipeTower | Feature::SkirtBrim | Feature::Support);
+            if gone || bead.flags & STRING != 0 {
+                return None;
+            }
+            let inside = |i: usize, k: usize| {
+                let mid = (bead.a[k] + bead.b[k]) * 0.5;
+                mid >= boxes[i].min[k] - MARGIN && mid <= boxes[i].max[k] + MARGIN
+            };
+            order.iter().copied().find(|&i| inside(i, 0) && inside(i, 1))
+        };
+        let empty = BeadPrint { layer_starts: vec![0], layers: self.layers.clone(), layer_time: self.layer_time.clone(), ..Default::default() };
+        let mut parts = vec![empty; boxes.len()];
+        for layer in 0..self.layer_starts.len().saturating_sub(1) {
+            for bead in self.layer(layer) {
+                if let Some(i) = owner(bead) {
+                    parts[i].beads.push(*bead);
+                }
+            }
+            parts.iter_mut().for_each(|p| p.layer_starts.push(p.beads.len() as u32));
+        }
+        parts
     }
 }
 
@@ -298,6 +336,38 @@ mod tests {
         assert_eq!(spun.layer_starts, plain.layer_starts);
         assert_eq!(spun.layers, plain.layers);
         assert_eq!(spun.layer_time, plain.layer_time);
+    }
+
+    #[test]
+    fn a_plate_splits_into_its_objects() {
+        let bead = |x: f32, layer: u16, feature: Feature, flags: u8| Bead {
+            a: [x, 5.0, 0.1],
+            b: [x + 1.0, 5.0, 0.1],
+            width: [0.4; 2],
+            height: [0.2; 2],
+            joint: [0.0; 2],
+            layer,
+            filament: 0,
+            feature: feature as u8,
+            flags,
+            gloss: 128,
+        };
+        let wall = Feature::OuterWall;
+        let beads = vec![
+            bead(1.0, 0, wall, 0),
+            bead(5.0, 0, wall, 0), // in the small box inside the first
+            bead(5.0, 0, wall, STRING),
+            bead(30.0, 0, wall, 0),
+            bead(1.0, 1, Feature::WipeTower, 0),
+            bead(60.0, 1, wall, 0), // in no box
+            bead(30.0, 1, wall, 0),
+        ];
+        let print = BeadPrint { beads, layer_starts: vec![0, 4, 7], layers: vec![[0.2, 0.2], [0.4, 0.2]], layer_time: vec![1.0; 2] };
+        let square = |x0: f32, x1: f32| Bounds { min: [x0, 0.0, 0.0], max: [x1, 10.0, 1.0] };
+        let parts = print.split(&[square(0.0, 20.0), square(4.0, 8.0), square(28.0, 35.0), Bounds::EMPTY]);
+        let counts: Vec<[usize; 2]> = parts.iter().map(|p| [p.layer(0).len(), p.layer(1).len()]).collect();
+        assert_eq!(counts, [[1, 0], [1, 0], [1, 1], [0, 0]]);
+        assert!(parts.iter().all(|p| p.layers == print.layers));
     }
 
     /// An angle of zero, a whole number of turns or not a number leaves the beads untouched.

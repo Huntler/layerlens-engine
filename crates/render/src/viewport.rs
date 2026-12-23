@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use layerlens_beads::{self as beads, GpuBead, Part};
 use layerlens_toolpath::Feature;
 use layerlens_voxel as voxel;
 
@@ -122,7 +123,9 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
     if opts.lens.vignette {
         flags |= F_VIGNETTE;
     }
-    if opts.backlit {
+    // Backlight needs the voxels, which an assembly does not have.
+    let backlit = opts.backlit && !scene.is_assembly();
+    if backlit {
         flags |= F_BACKLIT;
     }
     if opts.reflections {
@@ -145,16 +148,20 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
     if job.linear_out && job.out_size == job.trace_size {
         flags |= F_LINEAR_OUT;
     }
-    let kind = 0u32;
+    let parts = scene.0.parts.len() as u32;
     let (under, backdrop) = (m.colors.under, m.colors.backdrop);
-    let backlight = if opts.backlit {
+    let backlight = if backlit {
         let kmin = scene.filaments().iter().map(|f| f.absorption().iter().copied().fold(f32::MAX, f32::min)).fold(f32::MAX, f32::min);
         let kmin = if kmin.is_finite() { kmin } else { 1.0 };
         0.92 / (-kmin * scene.min_thickness()).exp().max(1e-4)
     } else {
         0.0
     };
-    let max_layer = view.max_layer.unwrap_or(u32::MAX).min(info.layers.len().saturating_sub(1) as u32);
+    // The parts of an assembly lie in any direction, so it has no layers to cut at.
+    let max_layer = match scene.is_assembly() {
+        true => i32::MAX as u32,
+        false => view.max_layer.unwrap_or(u32::MAX).min(info.layers.len().saturating_sub(1) as u32),
+    };
     let s = job.trace_scale;
     // Print imperfections (R5): the user's strength times the scene's weight per effect. Not in the by-feature or
     // by-time diagnostic views.
@@ -182,7 +189,7 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
         ground: norm(ground),
         center: [center[0], center[1], center[2], b.max[2]],
         size: [size[0], size[1], size[2], 3.0 * max_td],
-        setting: [kind, opts.plate.id(), flags, view.hidden_features as u32],
+        setting: [parts, opts.plate.id(), flags, view.hidden_features as u32],
         frame: [job.first_sample, job.spp, job.seed, max_layer],
         misc: [opts.lens.vignette_strength, backlight, job.max_spp as f32, debug_mode()],
         under: lin(under, 1.0),
@@ -391,6 +398,8 @@ pub struct Hit {
     pub feature: Feature,
     /// Filament index.
     pub filament: u8,
+    /// Index of the part in an assembly.
+    pub part: Option<u32>,
 }
 
 /// Progress of a viewport.
@@ -788,21 +797,41 @@ impl Viewport {
         Status { samples: self.samples, max_samples: self.max_samples, done, quick: false, needs_redraw: !done }
     }
 
-    /// What the pixel at `px` (in pixels) shows, traced on the CPU against the volume.
+    /// What the pixel at `px` (in pixels) shows, traced on the CPU against the volume, or the beads of an assembly.
     pub fn pick(&self, scene: &Scene, px: [f32; 2]) -> Option<Hit> {
         let frame = self.last_frame?;
         let (o, d) = frame.ray(px);
         let view = scene.view();
+        if scene.is_assembly() {
+            return pick_part(&scene.0.parts, o, d, view.hidden_features);
+        }
         let v = scene.volume();
         let h = crate::cpu::trace(v, o, d, 1e5, view.max_layer, view.hidden_features)?;
         let dec = voxel::decode(h.attr);
-        Some(Hit { world: h.point, layer: h.cell[2] as u32, feature: Feature::from_id(dec.feature), filament: dec.filament })
+        Some(Hit { world: h.point, layer: h.cell[2] as u32, feature: Feature::from_id(dec.feature), filament: dec.filament, part: None })
     }
 
     /// The camera frame of the last draw.
     pub fn last_frame(&self) -> Option<CameraFrame> {
         self.last_frame
     }
+}
+
+/// The first bead of an assembly on the ray from `o` along `d`.
+fn pick_part(parts: &[Part], o: [f32; 3], d: [f32; 3], hidden: u16) -> Option<Hit> {
+    let mut far = 1e5;
+    let mut best = None;
+    for (i, part) in parts.iter().enumerate() {
+        let to_part = part.placement.inverse();
+        let shown = |b: &GpuBead| hidden >> b.unpack().feature & 1 == 0;
+        if let Some(h) = beads::trace(&part.bvh, to_part.apply(o), to_part.turn(d), 0.0, far, shown) {
+            far = h.t;
+            best = Some((i, part.bvh.beads[h.bead as usize].unpack()));
+        }
+    }
+    let (part, bead) = best?;
+    let world = [0, 1, 2].map(|i| o[i] + d[i] * far);
+    Some(Hit { world, layer: bead.layer.into(), feature: Feature::from_id(bead.feature), filament: bead.filament, part: Some(part as u32) })
 }
 
 fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32) -> Result<Vec<u8>, Error> {

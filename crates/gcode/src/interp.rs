@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::lexer::{Cmd, FeatTag, Lexed, NO_TOOL, PE, PF, PI as P_I, PJ, PR, PX, PY, PZ, Params};
 use crate::motion::{MotionLog, initial_state, retract_length};
 use crate::{
-    Bounds, Cancel, Error, Feature, Header, JunctionKind, Layer, MachineState, Options, Progress, Report, Segment, Tool, Toolpaths, Travel,
-    move_flags,
+    Bounds, Cancel, Error, Feature, Header, JunctionKind, Layer, MachineState, ObjectBounds, Options, Progress, Report, Segment, Tool, Toolpaths,
+    Travel, move_flags,
 };
 
 /// Speed of a firmware retraction (G10/G11) in mm/s.
@@ -49,6 +49,9 @@ struct Interp<'a> {
     layers: Vec<LayerBuild>,
     report: Report,
     used: [bool; 16],
+    /// The labelled objects so far, and the index of the one being printed.
+    objects: Vec<ObjectBounds>,
+    object: Option<usize>,
     out_of_bed: u64,
     /// The end of the last extrusion in this layer, and whether a retraction (or wipe) followed it.
     travel_from: Option<([f32; 2], bool)>,
@@ -89,6 +92,8 @@ pub(crate) fn interpret(lexed: &Lexed, header: Header, opts: &Options, progress:
         layers: vec![LayerBuild::default()],
         report: Report::default(),
         used: [false; 16],
+        objects: Vec::new(),
+        object: None,
         out_of_bed: 0,
         travel_from: None,
         log,
@@ -203,6 +208,13 @@ impl Interp<'_> {
                     FeatTag::Custom => Feature::Other,
                 };
                 self.mark(|s| s.feature = f as u8);
+            }
+            Cmd::Object(id) => {
+                let known = self.objects.iter().position(|o| o.id == id);
+                self.object = Some(known.unwrap_or_else(|| {
+                    self.objects.push(ObjectBounds { id, bounds: Bounds::EMPTY });
+                    self.objects.len() - 1
+                }));
             }
             Cmd::WipeStart => self.wiping = true,
             Cmd::WipeEnd => self.wiping = false,
@@ -404,6 +416,14 @@ impl Interp<'_> {
             self.out_of_bed += 1;
         }
         let z = a[2].max(b[2]) as f32;
+        if let Some(i) = self.object
+            && !matches!(feature, Feature::WipeTower | Feature::SkirtBrim | Feature::Support)
+        {
+            let r = width * 0.5;
+            let bounds = &mut self.objects[i].bounds;
+            bounds.add([a2[0].min(b2[0]) - r, a2[1].min(b2[1]) - r, z - h as f32]);
+            bounds.add([a2[0].max(b2[0]) + r, a2[1].max(b2[1]) + r, z]);
+        }
         let tool = self.tool;
         let l = self.cur();
         l.z_extrude_max = Some(l.z_extrude_max.map_or(z, |m| m.max(z)));
@@ -556,7 +576,9 @@ impl Interp<'_> {
             })
             .collect();
         let motion = self.log.take().map(|lg| Arc::new(lg.into_motion(segment_moves)));
-        let mut paths = Toolpaths { layers, tools, header, bounds: Bounds::EMPTY, model_bounds: Bounds::EMPTY, report, motion };
+        let mut objects = self.objects;
+        objects.retain(|o| !o.bounds.is_empty());
+        let mut paths = Toolpaths { layers, tools, header, bounds: Bounds::EMPTY, model_bounds: Bounds::EMPTY, report, motion, objects };
         paths.update_bounds();
         Ok(paths)
     }
@@ -717,6 +739,22 @@ mod tests {
         // Infill and wipe tower take the layer's Z exactly.
         assert_eq!((infill.z_top, infill.height), (l.z_top, l.height));
         assert_eq!((wipe.z_top, wipe.height), (l.z_top, l.height));
+    }
+
+    #[test]
+    fn labelled_objects_get_their_boxes() {
+        let g = "G90\nM83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\n; LINE_WIDTH: 0.4\n\
+                 ; OBJECT_ID: 7\n; FEATURE: Outer wall\nG1 X10 Y10 Z0.2\nG1 X20 Y10 E0.5\n\
+                 ; FEATURE: Prime tower\nG1 X90 Y90\nG1 X95 Y90 E0.5\n\
+                 ; OBJECT_ID: 5\n; FEATURE: Outer wall\nG1 X40 Y40\nG1 X40 Y50 E0.5\n\
+                 ; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; LAYER_HEIGHT: 0.2\n\
+                 ; OBJECT_ID: 7\n; FEATURE: Outer wall\nG1 X10 Y10 Z0.4\nG1 X10 Y30 E0.5\n";
+        let p = read(g);
+        assert_eq!(p.objects.iter().map(|o| o.id).collect::<Vec<_>>(), [7, 5]);
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        let (one, two) = (p.objects[0].bounds, p.objects[1].bounds);
+        assert!(near(one.min, [9.8, 9.8, 0.0]) && near(one.max, [20.2, 30.2, 0.4]), "{one:?}");
+        assert!(near(two.min, [39.8, 39.8, 0.0]) && near(two.max, [40.2, 50.2, 0.2]), "{two:?}");
     }
 
     #[test]

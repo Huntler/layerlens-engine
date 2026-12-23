@@ -140,6 +140,7 @@ mod tests {
             model_bounds: Bounds::EMPTY,
             report: Report::default(),
             motion: None,
+            objects: Vec::new(),
         };
         let print = nominal(&paths);
         assert_eq!(print.beads.len(), 2);

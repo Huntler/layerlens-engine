@@ -253,6 +253,15 @@ impl Bounds {
     }
 }
 
+/// One object of the print as the slicer labels it, with the box of what is printed for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectBounds {
+    /// The slicer's label.
+    pub id: u32,
+    /// The box of its plastic, without wipe tower, skirt, brim and support.
+    pub bounds: Bounds,
+}
+
 /// The slicer that produced the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flavour {
@@ -369,6 +378,9 @@ pub struct Toolpaths {
     /// Every move in print order with the machine state in effect, present only when the parser's motion log
     /// was on. Machine axes: [`Toolpaths::rotate_z`] does not touch the log.
     pub motion: Option<Arc<Motion>>,
+    /// The labelled objects in the order they first appear, empty when the slicer labels none. Machine axes, like the
+    /// motion log.
+    pub objects: Vec<ObjectBounds>,
 }
 
 impl Toolpaths {
@@ -395,7 +407,7 @@ impl Toolpaths {
     /// Rotates the whole print (segments and travels) about the vertical axis through the centre of
     /// [`Toolpaths::model_bounds`], by `angle_rad` radians (positive = counter-clockwise seen from above), and
     /// updates the bounds. Layer heights and print order are unchanged. Only the segments and travels are
-    /// rotated; [`Toolpaths::motion`], if present, stays in machine axes.
+    /// rotated; [`Toolpaths::motion`] and [`Toolpaths::objects`] stay in machine axes.
     pub fn rotate_z(&mut self, angle_rad: f32) {
         if !angle_rad.is_finite() || angle_rad.rem_euclid(std::f32::consts::TAU) == 0.0 || self.model_bounds.is_empty() {
             return;

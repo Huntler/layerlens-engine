@@ -236,21 +236,22 @@ fn bead_res(i: u32, t: f32, ro: vec3<f32>, rd: vec3<f32>) -> Hit {
     return h;
 }
 
-// First or closest hit of the ray on the beads, as crates/beads/src/trace.rs: the node-group stack, slots in
-// `slot ^ oct` order, nodes beyond the closest hit culled. mode 1 = shadow: the first accepted hit ends it.
-fn print_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, rng: ptr<function, Rng>) -> Hit {
-    let shadow = mode == 1u;
-    var res = miss();
-    if arrayLength(&bnodes) < 20u { return res; }
+// The nearest bead a ray met: its distance and index, NO_BEAD for none.
+struct Near { t: f32, i: u32 }
+const NO_BEAD: u32 = 0xFFFFFFFFu;
+
+// First or closest hit of the ray on the beads of the tree at `root`, before tmax, as crates/beads/src/trace.rs: the node-group stack, slots in
+// `slot ^ oct` order, nodes beyond the closest hit culled. shadow: the first accepted hit ends it.
+fn tree_trace(root: u32, ro: vec3<f32>, rd: vec3<f32>, tmax: f32, shadow: bool) -> Near {
     let inv = vec3<f32>(safe_inv(rd.x), safe_inv(rd.y), safe_inv(rd.z));
     // Bit i of oct set when the ray runs towards −i: the visit order that goes front to back.
     let oct = u32(rd.x < 0.0) | (u32(rd.y < 0.0) << 1u) | (u32(rd.z < 0.0) << 2u);
     var far = tmax;
-    var best = 0xFFFFFFFFu;
+    var best = NO_BEAD;
     // Groups of siblings still to visit: (first child, hit slots | inner slots << 8).
     var stack: array<vec2<u32>, 24>;
     var sp = 0u;
-    stack[sp] = vec2<u32>(0u, 0x101u);
+    stack[sp] = vec2<u32>(root, 0x101u);
     sp += 1u;
     while (sp > 0u) {
         sp -= 1u;
@@ -287,7 +288,7 @@ fn print_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, rn
                 if t != BEAD_MISS {
                     far = t;
                     best = i;
-                    if shadow { return bead_res(best, t, ro, rd); }
+                    if shadow { return Near(t, i); }
                 }
             }
         }
@@ -296,8 +297,62 @@ fn print_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, rn
             sp += 1u;
         }
     }
-    if best == 0xFFFFFFFFu { return res; }
-    return bead_res(best, far, ro, rd);
+    return Near(far, best);
+}
+
+// The part table follows the 32 material entries: per part the three rows from the world to the part, then its box in the
+// world as (min, root node) and (max, 0).
+fn part_vec(part: u32, i: u32) -> vec4<f32> { return mats[32u + part * 5u + i]; }
+
+// A world point in a part's coordinates, and a direction.
+fn to_part(part: u32, p: vec3<f32>) -> vec3<f32> {
+    let q = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(part_vec(part, 0u), q), dot(part_vec(part, 1u), q), dot(part_vec(part, 2u), q));
+}
+fn turn_to_part(part: u32, d: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(part_vec(part, 0u).xyz, d), dot(part_vec(part, 1u).xyz, d), dot(part_vec(part, 2u).xyz, d));
+}
+
+// A direction of a part in the world: placements are rigid, so the way back is the transpose.
+fn turn_to_world(part: u32, d: vec3<f32>) -> vec3<f32> {
+    return part_vec(part, 0u).xyz * d.x + part_vec(part, 1u).xyz * d.y + part_vec(part, 2u).xyz * d.z;
+}
+
+// Parts put together: beads only have a shape with z up, so the ray goes into every part's own coordinates. A placement
+// keeps lengths, so distances along the ray hold everywhere.
+fn assembly_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, shadow: bool) -> Hit {
+    let inv = vec3<f32>(safe_inv(rd.x), safe_inv(rd.y), safe_inv(rd.z));
+    var near = Near(tmax, NO_BEAD);
+    var part = 0u;
+    for (var k = 0u; k < P.setting.x; k++) {
+        let lo = part_vec(k, 3u);
+        let a = (lo.xyz - ro) * inv;
+        let b = (part_vec(k, 4u).xyz - ro) * inv;
+        let tn = min(a, b);
+        let tf = max(a, b);
+        if max(max(tn.x, tn.y), max(tn.z, 0.0)) > min(min(tf.x, tf.y), min(tf.z, near.t)) { continue; }
+        let n = tree_trace(bitcast<u32>(lo.w), to_part(k, ro), turn_to_part(k, rd), near.t, shadow);
+        if n.i != NO_BEAD {
+            near = n;
+            part = k;
+            if shadow { break; }
+        }
+    }
+    if near.i == NO_BEAD { return miss(); }
+    // The face stays the printed one: top and bottom as the part lay on the plate.
+    var h = bead_res(near.i, near.t, to_part(part, ro), turn_to_part(part, rd));
+    h.n = turn_to_world(part, h.n);
+    h.cell.x = i32(part);
+    return h;
+}
+
+// First or closest hit of the ray on the print. mode 1 = shadow: any hit will do.
+fn print_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, rng: ptr<function, Rng>) -> Hit {
+    if arrayLength(&bnodes) < 20u { return miss(); }
+    if P.setting.x != 0u { return assembly_trace(ro, rd, tmax, mode == 1u); }
+    let n = tree_trace(0u, ro, rd, tmax, mode == 1u);
+    if n.i == NO_BEAD { return miss(); }
+    return bead_res(n.i, n.t, ro, rd);
 }
 
 // Bead shading: the geometric normal (the grooves are real geometry now), colours by feature and layer time as in
@@ -317,16 +372,20 @@ fn print_shade(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<functi
         s.albedo = feature_color(feature);
     } else if (flags & F_BY_TIME) != 0u {
         s.albedo = time_ramp(layers[iz].z);
-    } else if bounce == 0u {
+    } else if bounce == 0u && P.setting.x == 0u {
         let inward = -h.n;
         s.albedo = inward_color(p + inward * 0.004, inward, fil, rng);
     } else {
         s.albedo = mat_color(fil);
     }
     // The bottom face of the first layer copies the plate, as in print_surface.
-    if h.face == 2u && iz == 0 {
-        let bp = bed_plate(p, vec3<f32>(0.0, 0.0, -1.0), P.setting.y);
+    let on_plate = h.face == 2u && h.cell.z == 0;
+    if on_plate {
+        var at = p;
+        if P.setting.x != 0u { at = to_part(u32(h.cell.x), p); }
+        let bp = bed_plate(at, vec3<f32>(0.0, 0.0, -1.0), P.setting.y);
         s.n = vec3<f32>(bp.n.xy, -bp.n.z);
+        if P.setting.x != 0u { s.n = turn_to_world(u32(h.cell.x), s.n); }
         s.rough = bp.rough;
     }
     if (flags & F_CUT) != 0u && iz == max_layer() && max_layer() < nl() - 1 && h.face == 1u {
@@ -334,7 +393,7 @@ fn print_shade(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<functi
     }
     // Gloss: 128 is the filament as it is, 255 half as rough, below that duller.
     let gloss = f32((beads[h.mat * 10u + 8u] >> 14u) & 255u) / 128.0;
-    if !(h.face == 2u && iz == 0) { s.rough /= max(gloss, 0.3); }
+    if !on_plate { s.rough /= max(gloss, 0.3); }
     s.rough = clamp(s.rough, 0.05, 1.0);
     return s;
 }

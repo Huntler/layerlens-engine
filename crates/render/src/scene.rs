@@ -3,9 +3,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use layerlens_beads::{Bvh, Part};
 use layerlens_optics::Filament;
 use layerlens_toolpath::{Bounds, Feature};
-use layerlens_voxel::{self as voxel, Volume};
+use layerlens_voxel::{self as voxel, Resolution, Volume};
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
@@ -125,6 +126,10 @@ pub(crate) struct Inner {
     pub info: Info,
     pub state: RwLock<State>,
     pub volume: Arc<Volume>,
+    /// The parts of an assembly, for picking.
+    pub parts: Vec<Part>,
+    /// Whether the scene is an assembly, also one without parts yet.
+    pub assembly: bool,
     min_thickness: RwLock<Option<f32>>,
 }
 
@@ -170,6 +175,69 @@ fn wire_bytes(wires: &[layerlens_voxel::Wire]) -> Vec<u8> {
         .flat_map(|w| [[w.a[0], w.a[1], w.a[2], w.radius], [w.b[0], w.b[1], w.b[2], w.sag], [w.filament as f32, w.chance, w.weight, 0.0]])
         .collect();
     bytemuck::cast_slice(&m).to_vec()
+}
+
+/// The trees of all parts in one, one after the other: the root of a part is its first node.
+fn join_parts(parts: &[Part]) -> Bvh {
+    let mut all = Bvh::default();
+    all.nodes.reserve(parts.iter().map(|p| p.bvh.nodes.len()).sum());
+    all.beads.reserve(parts.iter().map(|p| p.bvh.beads.len()).sum());
+    for p in parts {
+        let (node_at, bead_at) = (all.nodes.len() as u32, all.beads.len() as u32);
+        all.nodes.extend(p.bvh.nodes.iter().map(|n| {
+            let mut n = *n;
+            n.0[4] += node_at;
+            n.0[5] += bead_at;
+            n
+        }));
+        all.beads.extend_from_slice(&p.bvh.beads);
+    }
+    all
+}
+
+/// Per part five vec4: the rows from the world to the part, its box in the world (min, root node as bits), (max, 0).
+fn part_bytes(parts: &[Part]) -> Vec<u8> {
+    let mut rows: Vec<[f32; 4]> = Vec::with_capacity(parts.len() * 5);
+    let mut root = 0u32;
+    for p in parts {
+        let b = p.bounds();
+        rows.extend(p.placement.inverse().0);
+        rows.push([b.min[0], b.min[1], b.min[2], f32::from_bits(root)]);
+        rows.push([b.max[0], b.max[1], b.max[2], 0.0]);
+        root += p.bvh.nodes.len() as u32;
+    }
+    bytemuck::cast_slice(&rows).to_vec()
+}
+
+/// The volume of a scene that has none: one empty brick.
+fn no_volume(filaments: usize) -> Volume {
+    Volume {
+        requested: Resolution::Draft,
+        resolution: Resolution::Draft,
+        r: 0.4,
+        nozzle: 0.4,
+        origin: [0.0; 2],
+        dims: [8, 8, 1],
+        brick_dims: [1; 3],
+        layers: vec![[0.2, 0.2]],
+        layer_time: vec![0.0],
+        brick_grid: vec![0],
+        masks: Vec::new(),
+        solid_masks: Vec::new(),
+        offsets: Vec::new(),
+        attrs: Vec::new(),
+        mips: vec![0],
+        stats: voxel::Stats::default(),
+        downgrade: None,
+        filament_count: filaments as u32,
+        wires: Vec::new(),
+    }
+}
+
+/// Whether the beads fit a binding of this GPU.
+fn fits(device: &wgpu::Device, bvh: &Bvh) -> bool {
+    let most = std::mem::size_of_val(&bvh.nodes[..]).max(std::mem::size_of_val(&bvh.beads[..]));
+    most as u64 <= device.limits().max_storage_buffer_binding_size
 }
 
 fn layer_bytes(v: &Volume) -> Vec<u8> {
@@ -294,7 +362,7 @@ impl Scene {
 
     /// Like [`Scene::new`], sharing the volume (kept for picking).
     pub fn from_arc(device: &wgpu::Device, queue: &wgpu::Queue, volume: Arc<Volume>, filaments: &[Filament], setting: Setting) -> Scene {
-        Scene::build(device, queue, volume, None, filaments, setting)
+        Scene::build(device, queue, volume, None, filaments, setting, None)
     }
 
     /// Like [`Scene::from_arc`], tracing the beads of `bvh` instead of the volume. The volume stays (translucency and
@@ -316,26 +384,48 @@ impl Scene {
             true
         };
         let use_beads = fits(bvh.nodes.len() * 20, "BVH nodes") && fits(bvh.beads.len() * 10, "bead table");
-        Scene::build(device, queue, volume, use_beads.then_some(bvh), filaments, setting)
+        Scene::build(device, queue, volume, use_beads.then_some(bvh), filaments, setting, None)
+    }
+
+    /// A stage for printed parts that are put together, still empty: [`Scene::with_parts`] fills it. `bounds` frames the
+    /// camera and the light, so the picture stands still while parts are added. There is no voxel volume, so a part's
+    /// colour is its filament's own: nothing shines through thin layers.
+    pub fn assembly(device: &wgpu::Device, queue: &wgpu::Queue, bounds: Bounds, filaments: &[Filament], setting: Setting) -> Scene {
+        let volume = Arc::new(no_volume(filaments.len()));
+        Scene::build(device, queue, volume, Some(&Bvh::default()), filaments, setting, Some(bounds))
+    }
+
+    /// The same assembly with these parts. Everything else is shared, so it is quick. `None` when this is no assembly, or
+    /// when the parts do not fit a binding of this GPU.
+    pub fn with_parts(&self, device: &wgpu::Device, parts: Vec<Part>) -> Option<Scene> {
+        let bvh = join_parts(&parts);
+        (self.0.assembly && fits(device, &bvh)).then(|| self.sharing(device, &bvh, parts))
+    }
+
+    /// Whether the scene shows parts put together.
+    pub fn is_assembly(&self) -> bool {
+        self.0.assembly
     }
 
     /// The same scene with other beads. Everything else is shared, so it is quick: a print can be shown while it grows.
     /// `None` when this is no scene of beads, or when they do not fit a binding of this GPU.
     pub fn with_other_beads(&self, device: &wgpu::Device, bvh: &layerlens_beads::Bvh) -> Option<Scene> {
+        (self.0.beads && !self.0.assembly && fits(device, bvh)).then(|| self.sharing(device, bvh, Vec::new()))
+    }
+
+    /// This scene of beads with others, sharing everything else.
+    fn sharing(&self, device: &wgpu::Device, bvh: &Bvh, parts: Vec<Part>) -> Scene {
         let inner = &self.0;
-        let (nodes, beads): (&[u8], &[u8]) = (bytemuck::cast_slice(&bvh.nodes), bytemuck::cast_slice(&bvh.beads));
-        if !inner.beads || nodes.len().max(beads.len()) > device.limits().max_storage_buffer_binding_size as usize {
-            return None;
-        }
-        let (nodes, beads) = (buf(device, "ll bnodes", nodes), buf(device, "ll beads", beads));
+        let nodes = buf(device, "ll bnodes", bytemuck::cast_slice(&bvh.nodes));
+        let beads = buf(device, "ll beads", bytemuck::cast_slice(&bvh.beads));
         // The materials change in place, so every scene needs its own.
         let filaments = self.filaments();
         let mut mat_data = material_bytes(&filaments);
-        mat_data.extend_from_slice(&wire_bytes(&inner.volume.wires));
+        mat_data.extend_from_slice(&if inner.assembly { part_bytes(&parts) } else { wire_bytes(&inner.volume.wires) });
         let mats = buf(device, "ll materials", &mat_data);
         let group0 = make_group0(device, &inner.pipes.layouts.layout0_beads, &inner.buffers, &mats, &[(9, &nodes), (10, &beads)]);
         let setting_gpu = inner.setting_gpu.lock().ok().and_then(|g| g.clone());
-        Some(Scene(Arc::new(Inner {
+        Scene(Arc::new(Inner {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             version: AtomicU64::new(0),
             pipes: inner.pipes.clone(),
@@ -348,8 +438,10 @@ impl Scene {
             info: inner.info.clone(),
             state: RwLock::new(State { filaments, setting: self.setting(), view: self.view() }),
             volume: inner.volume.clone(),
+            parts,
+            assembly: inner.assembly,
             min_thickness: RwLock::new(None),
-        })))
+        }))
     }
 
     fn build(
@@ -359,6 +451,7 @@ impl Scene {
         bvh: Option<&layerlens_beads::Bvh>,
         filaments: &[Filament],
         setting: Setting,
+        assembly: Option<Bounds>,
     ) -> Scene {
         let v = &*volume;
         let pipes = Arc::new(Pipelines::new(device));
@@ -401,7 +494,7 @@ impl Scene {
             Some(b) => vec![buf(device, "ll bnodes", bytemuck::cast_slice(&b.nodes)), buf(device, "ll beads", bytemuck::cast_slice(&b.beads))],
             None => Vec::new(),
         };
-        let (bounds, model_bounds) = voxel_bounds(v);
+        let (bounds, model_bounds) = assembly.map_or_else(|| voxel_bounds(v), |b| (b, b));
         let info = Info {
             origin: v.origin,
             r: v.r,
@@ -432,6 +525,8 @@ impl Scene {
             info,
             state: RwLock::new(State { filaments: filaments.to_vec(), setting, view: View::default() }),
             volume,
+            parts: Vec::new(),
+            assembly: assembly.is_some(),
             min_thickness: RwLock::new(None),
         }));
         let _ = scene.setting_gpu(device, queue);

@@ -207,6 +207,7 @@ mod tests {
             model_bounds: bounds,
             report: Default::default(),
             motion: None,
+            objects: Vec::new(),
         };
         (print, paths)
     }

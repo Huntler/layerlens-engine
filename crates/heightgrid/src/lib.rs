@@ -67,6 +67,7 @@ pub fn toolpaths(grid: &HeightGrid<'_>) -> Toolpaths {
         model_bounds: Bounds::EMPTY,
         report: Report::default(),
         motion: None,
+        objects: Vec::new(),
     };
     paths.update_bounds();
     paths

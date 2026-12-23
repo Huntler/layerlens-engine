@@ -423,9 +423,9 @@ fn mat_surface(f: u32) -> u32 { return u32(mats[f * 2u + 1u].w); }
 const THROUGH: f32 = 0.5;
 
 // Whether light passes through the print at a surface of this filament. Not in the quick view, and backlit mode has
-// its own transmission.
+// its own transmission. An assembly has no volume to follow the light through.
 fn lets_through(f: u32) -> bool {
-    return mat_surface(f) == 3u && (P.setting.z & (F_QUICK | F_BACKLIT | F_BY_FEATURE | F_BY_TIME)) == 0u;
+    return P.setting.x == 0u && mat_surface(f) == 3u && (P.setting.z & (F_QUICK | F_BACKLIT | F_BY_FEATURE | F_BY_TIME)) == 0u;
 }
 
 // Translucency: the front-lit fold of the stack below the surface, marching inward from p along dir.

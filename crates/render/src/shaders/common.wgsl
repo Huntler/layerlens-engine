@@ -17,7 +17,7 @@ struct Params {
     ground: vec4<f32>,    // below the horizon / flat
     center: vec4<f32>,    // print bbox centre xyz, print top z
     size: vec4<f32>,      // print size xyz, optical cap (mm)
-    setting: vec4<u32>,   // 0, plate, flags, hidden feature mask
+    setting: vec4<u32>,   // parts of an assembly (0: a single print), plate, flags, hidden feature mask
     frame: vec4<u32>,     // samples already accumulated, samples in this dispatch, seed, max layer
     misc: vec4<f32>,      // vignette strength, backlight radiance, max spp, layer time max
     under: vec4<f32>,     // linear colour under the print (rest surface)

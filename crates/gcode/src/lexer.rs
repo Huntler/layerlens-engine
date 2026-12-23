@@ -85,6 +85,8 @@ pub(crate) enum Cmd {
     LayerHeight(f32),
     Width(f32),
     Feature(FeatTag),
+    /// `; OBJECT_ID:`: the moves that follow print this object (Bambu Studio).
+    Object(u32),
     WipeStart,
     WipeEnd,
     // Motion-log commands, only emitted with `Options::motion_log`. The interpreter ignores them for now.
@@ -290,6 +292,12 @@ fn lex_comment(c: &[u8], out: &mut ChunkOut, in_header: bool) {
             FeatTag::Known(Feature::Other)
         });
         out.cmds.push(Cmd::Feature(tag));
+        return;
+    }
+    if let Some(id) = value_after(t, b"OBJECT_ID:") {
+        if let Some(id) = std::str::from_utf8(trim(id)).ok().and_then(|s| s.parse().ok()) {
+            out.cmds.push(Cmd::Object(id));
+        }
         return;
     }
     if t == b"WIPE_START" {

@@ -28,11 +28,11 @@ use std::path::Path;
 use layerlens_optics as optics;
 
 pub use layerlens_toolpath::{
-    Bounds, Cancel, Feature, Flavour, Header, JunctionKind, Layer, MachineState, Motion, Move, Progress, Report, Segment, Tool, Toolpaths, Travel,
-    move_flags,
+    Bounds, Cancel, Feature, Flavour, Header, JunctionKind, Layer, MachineState, Motion, Move, ObjectBounds, Progress, Report, Segment, Tool,
+    Toolpaths, Travel, move_flags,
 };
 #[cfg(feature = "gcode-3mf")]
-pub use threemf::{plate_bytes_3mf, plates_3mf, read_3mf};
+pub use threemf::{Assembly, AssemblyPart, assembly_3mf, plate_bytes_3mf, plates_3mf, read_3mf};
 
 /// Errors that reading G-code can produce.
 #[derive(Debug, thiserror::Error)]

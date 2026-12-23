@@ -31,6 +31,7 @@ fn empty() -> Toolpaths {
         model_bounds: Bounds::EMPTY,
         report: Default::default(),
         motion: None,
+        objects: Vec::new(),
     }
 }
 
