@@ -107,6 +107,62 @@ fn thread([a, b]: [[f32; 2]; 2], z: f32, thick: f32, left: f32, like: &Bead, out
     }
 }
 
+/// The threads of one layer. `size` is its top and height, `leftover` the filament still under pressure after a move, mm.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layer(
+    beads: &[Bead],
+    l: usize,
+    size: [f32; 2],
+    motion: &Motion,
+    plan: &[Planned],
+    leftover: &dyn Fn(usize) -> f32,
+    materials: &[MaterialProps],
+    air: &Air,
+    cfg: &SimConfig,
+) -> Vec<Bead> {
+    let mut out = Vec::new();
+    let (Some(moves), Some(like)) = (motion.segment_moves.get(l), beads.first()) else { return out };
+    let feature = |m: usize| motion.states.get(motion.moves[m].state as usize).map_or(Feature::Other, |s| Feature::from_id(s.feature));
+    let ways: Vec<(usize, Feature, Travel)> = moves
+        .windows(2)
+        .map(|w| (w[0] as usize, w[1] as usize))
+        .filter(|(a, b)| b > &(a + 1))
+        .filter_map(|(a, b)| travel(motion, plan, a, b).map(|t| (a, owner(feature(a), feature(b)), t)))
+        .collect();
+    if ways.is_empty() {
+        return out;
+    }
+    let mut solid: Picture<bool> = Picture::around(beads);
+    beads.iter().filter(|b| b.flags & STRING == 0).for_each(|b| solid.paint(b, true, |c, _| *c = true));
+    for (after, owner, t) in ways {
+        let state = motion.states.get(motion.moves[after].state as usize);
+        let tool = state.map_or(0, |s| s.tool);
+        let material = materials.get(tool as usize).unwrap_or(&GENERIC);
+        let runs = runs(material, air.nozzle(state, material));
+        let kept = (-t.retracted / RETRACT).exp();
+        let runny = (OOZE * runs * t.time + leftover(after)) * FILAMENT * kept;
+        // Mostly next to nothing, now and then a lot.
+        let drawn = -rng::unit(rng::hash(cfg.seed, TAG + 3, after as u64, 0)).max(1e-6).ln();
+        let tip = TIP * runs * drawn * (CLINGS + (1.0 - CLINGS) * kept);
+        let ooze = cfg.effects.stringing * material.oozing * (runny + tip) * if t.wiped { WIPE } else { 1.0 };
+        let all: f32 = t.way.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+        for (g, gap) in gaps(&t.way, &solid).into_iter().enumerate() {
+            let luck = |n: u64| rng::unit(rng::hash(cfg.seed, TAG + n, after as u64, g as u64));
+            let long = (gap[1][0] - gap[0][0]).hypot(gap[1][1] - gap[0][1]);
+            // The ooze spreads over the whole way, unevenly.
+            let thick = (4.0 * ooze / (std::f32::consts::PI * all.max(1.0))).sqrt() * (0.6 + 0.8 * luck(0));
+            if thick < THREAD[0] {
+                continue;
+            }
+            let breaks = luck(1) > (-0.7 * long / BREAKS).exp();
+            let left = if breaks { (0.15 + 0.5 * luck(2)).min(8.0 / long) } else { 1.0 };
+            let z = size[0] - size[1] * 0.5;
+            thread(gap, z, thick.min(THREAD[1]), left, &Bead { filament: tool & 15, feature: owner as u8, ..*like }, &mut out);
+        }
+    }
+    out
+}
+
 /// Adds the threads of every layer behind its beads.
 pub(crate) fn add(
     print: BeadPrint,
@@ -119,50 +175,7 @@ pub(crate) fn add(
 ) -> BeadPrint {
     let threads: Vec<Vec<Bead>> = (0..print.layers.len())
         .into_par_iter()
-        .map(|l| {
-            let mut out = Vec::new();
-            let beads = print.layer(l);
-            let (Some(moves), Some(like)) = (motion.segment_moves.get(l), beads.first()) else { return out };
-            let feature = |m: usize| motion.states.get(motion.moves[m].state as usize).map_or(Feature::Other, |s| Feature::from_id(s.feature));
-            let ways: Vec<(usize, Feature, Travel)> = moves
-                .windows(2)
-                .map(|w| (w[0] as usize, w[1] as usize))
-                .filter(|(a, b)| b > &(a + 1))
-                .filter_map(|(a, b)| travel(motion, plan, a, b).map(|t| (a, owner(feature(a), feature(b)), t)))
-                .collect();
-            if ways.is_empty() {
-                return out;
-            }
-            let mut solid: Picture<bool> = Picture::around(beads);
-            beads.iter().filter(|b| b.flags & STRING == 0).for_each(|b| solid.paint(b, true, |c, _| *c = true));
-            for (after, owner, t) in ways {
-                let state = motion.states.get(motion.moves[after].state as usize);
-                let tool = state.map_or(0, |s| s.tool);
-                let material = materials.get(tool as usize).unwrap_or(&GENERIC);
-                let runs = runs(material, air.nozzle(state, material));
-                let kept = (-t.retracted / RETRACT).exp();
-                let runny = (OOZE * runs * t.time + flow.leftover(after)) * FILAMENT * kept;
-                // Mostly next to nothing, now and then a lot.
-                let drawn = -rng::unit(rng::hash(cfg.seed, TAG + 3, after as u64, 0)).max(1e-6).ln();
-                let tip = TIP * runs * drawn * (CLINGS + (1.0 - CLINGS) * kept);
-                let ooze = cfg.effects.stringing * material.oozing * (runny + tip) * if t.wiped { WIPE } else { 1.0 };
-                let all: f32 = t.way.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
-                for (g, gap) in gaps(&t.way, &solid).into_iter().enumerate() {
-                    let luck = |n: u64| rng::unit(rng::hash(cfg.seed, TAG + n, after as u64, g as u64));
-                    let long = (gap[1][0] - gap[0][0]).hypot(gap[1][1] - gap[0][1]);
-                    // The ooze spreads over the whole way, unevenly.
-                    let thick = (4.0 * ooze / (std::f32::consts::PI * all.max(1.0))).sqrt() * (0.6 + 0.8 * luck(0));
-                    if thick < THREAD[0] {
-                        continue;
-                    }
-                    let breaks = luck(1) > (-0.7 * long / BREAKS).exp();
-                    let left = if breaks { (0.15 + 0.5 * luck(2)).min(8.0 / long) } else { 1.0 };
-                    let z = print.layers[l][0] - print.layers[l][1] * 0.5;
-                    thread(gap, z, thick.min(THREAD[1]), left, &Bead { filament: tool & 15, feature: owner as u8, ..*like }, &mut out);
-                }
-            }
-            out
-        })
+        .map(|l| layer(print.layer(l), l, print.layers[l], motion, plan, &|m| flow.leftover(m), materials, air, cfg))
         .collect();
     let mut beads = Vec::with_capacity(print.beads.len() + threads.iter().map(Vec::len).sum::<usize>());
     let mut layer_starts = vec![0u32];

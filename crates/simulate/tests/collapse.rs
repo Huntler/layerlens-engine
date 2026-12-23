@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use layerlens_beads::{Bead, BeadPrint, STRING};
 use layerlens_gcode::{Cancel, Options, read_bytes, read_path};
-use layerlens_simulate::config::SimConfig;
+use layerlens_simulate::config::{Method, SimConfig};
 use layerlens_simulate::simulate;
 use layerlens_toolpath::Toolpaths;
 
@@ -115,9 +115,35 @@ fn a_wide_block_on_a_narrow_one_droops_and_recovers() {
     let (low, high) = first.fold((f32::INFINITY, 0.0f32), |(l, h), z| (l.min(z), h.max(z)));
     assert!(low < 8.0 && high > 11.5, "the first layer of the slab hangs from {high} to {low} mm");
     assert!(stands(99), "the top did not recover");
-    assert!(print.beads.iter().all(|b| b.a.iter().chain(&b.b).all(|v| v.is_finite()) && b.a[2] > -0.5 && b.a[2] < 21.0));
+    assert!(print.beads.iter().all(|b| b.a.iter().chain(&b.b).all(|v| v.is_finite()) && b.a[2] < 21.0));
     let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("pool");
     assert!(pool.install(|| run(&paths, &config(1.0))).beads == print.beads, "another number of threads, another print");
+}
+
+/// How far the lowest plastic reaches below the plate.
+fn below_the_plate(print: &BeadPrint) -> f32 {
+    print.beads.iter().flat_map(|b| [0.5 * b.height[0] - b.a[2], 0.5 * b.height[1] - b.b[2]]).fold(0.0, f32::max)
+}
+
+/// The second layer sticks out past the first on a long side: its wall hangs on the line beside it, above the plate.
+#[test]
+fn nothing_gets_below_the_plate() {
+    let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM104 S220\nM106 S255\n");
+    for (l, out) in [(1, 0.0), (2, 0.42)] {
+        let z = f64::from(l) * 0.2;
+        g += &format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\n;TYPE:Outer wall\n;WIDTH:0.42\nG1 Z{z:.1} F3000\n");
+        // The ends stand on the first layer, the long middle does not.
+        for y in [20.8, 20.4, 20.0 - out] {
+            g += &format!("G1 X10 Y20.4 F6000\nG1 X12 Y{y} E0.07 F3000\nG1 X100 Y{y} E3.1\nG1 X102 Y20.4 E0.07\n");
+        }
+    }
+    let paths = read_bytes(g.as_bytes(), &options(), &(), &Cancel::new()).expect("parses");
+    for method in [Method::Process, Method::Fast] {
+        let print = run(&paths, &SimConfig { method, ..config(1.0) });
+        assert!(below_the_plate(&print) < 1e-4, "{method:?}: {}", below_the_plate(&print));
+        let Some(slab) = demo("overhang-fail.gcode.3mf").filter(|_| method == Method::Process) else { continue };
+        assert!(below_the_plate(&run(&slab, &config(1.0))) < 1e-4, "fallen plastic");
+    }
 }
 
 #[test]

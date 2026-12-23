@@ -12,6 +12,7 @@ use crate::lay::Laid;
 use crate::materials::{GENERIC, MaterialProps};
 use crate::melt::Melt;
 use crate::rng;
+use crate::surface;
 
 /// Cell of the height map, mm.
 const CELL: f32 = 0.25;
@@ -198,18 +199,50 @@ pub(crate) fn apply(
     air: &Air,
     cfg: &SimConfig,
 ) -> (BeadPrint, Vec<Laid>) {
-    let mut ground = Ground::new(&print.beads);
+    let mut falling = Falling::new(&print.beads);
     let mut beads = Vec::with_capacity(print.beads.len());
     let mut times = Vec::with_capacity(print.beads.len());
     let mut layer_starts = vec![0u32];
-    let weak = 1.0 / cfg.effects.collapse;
     for l in 0..print.layers.len() {
         let start = print.layer_starts[l] as usize;
-        let line = Line { beads: print.layer(l), laid: &laid[start..], l: l as u32, weak, motion, materials, air, seed: cfg.seed };
-        line.lay(&mut ground, &mut beads, &mut times);
+        let (b, t, _) = falling.layer(print.layer(l), &laid[start..], l as u32, motion, materials, air, cfg);
+        beads.extend(b);
+        times.extend(t);
         layer_starts.push(beads.len() as u32);
     }
     (BeadPrint { beads, layer_starts, ..print }, times)
+}
+
+/// The falling, one layer after the other.
+pub(crate) struct Falling {
+    ground: Ground,
+}
+
+impl Falling {
+    /// Over the ground that `beads` cover.
+    pub fn new(beads: &[Bead]) -> Self {
+        Falling { ground: Ground::new(beads) }
+    }
+
+    /// Lets everything in the next beads of layer `l` fall that nothing holds. Gives the beads, how each was laid, and
+    /// which of the given ones it comes from.
+    #[allow(clippy::too_many_arguments)]
+    pub fn layer(
+        &mut self,
+        beads: &[Bead],
+        laid: &[Laid],
+        l: u32,
+        motion: &Motion,
+        materials: &[MaterialProps],
+        air: &Air,
+        cfg: &SimConfig,
+    ) -> (Vec<Bead>, Vec<Laid>, Vec<u32>) {
+        let line = Line { beads, laid, l, weak: 1.0 / cfg.effects.collapse, motion, materials, air, seed: cfg.seed };
+        let (mut out, mut from) = (Vec::with_capacity(beads.len()), Vec::with_capacity(beads.len()));
+        line.lay(&mut self.ground, &mut out, &mut from);
+        let times = from.iter().map(|i| laid[*i as usize]).collect();
+        (out, times, from)
+    }
 }
 
 /// One layer, and what is known about it.
@@ -226,7 +259,7 @@ struct Line<'a> {
 }
 
 impl Line<'_> {
-    fn lay(&self, ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<Laid>) {
+    fn lay(&self, ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<u32>) {
         let mut pieces: Vec<Piece> = Vec::new();
         let mut end = [f32::INFINITY; 3];
         for (i, b) in self.beads.iter().enumerate() {
@@ -272,7 +305,7 @@ impl Line<'_> {
     }
 
     /// Lays the waiting pieces: at most one held one, at the end.
-    fn settle(&self, pieces: &mut Vec<Piece>, ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<Laid>) {
+    fn settle(&self, pieces: &mut Vec<Piece>, ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<u32>) {
         let Some(last) = pieces.last() else { return };
         let held_after = last.reach.is_finite() && !last.laid;
         let held_before = pieces[0].laid;
@@ -295,7 +328,7 @@ impl Line<'_> {
     }
 
     /// Puts a piece where it was meant to be, joined to the one before where both come from one bead.
-    fn put(&self, p: &Piece, reach: f32, ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<Laid>) {
+    fn put(&self, p: &Piece, reach: f32, ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<u32>) {
         let b = &self.beads[p.bead as usize];
         let top = (b.a[2] + b.b[2]) * 0.5 + b.height[0] * 0.5;
         let n = (apart(b.a, b.b) * (p.f[1] - p.f[0]) / 0.2).ceil().max(1.0) as usize;
@@ -312,7 +345,7 @@ impl Line<'_> {
             }
             _ => {
                 out.push(whole);
-                times.push(self.laid[p.bead as usize]);
+                times.push(p.bead);
             }
         }
     }
@@ -351,7 +384,7 @@ impl Line<'_> {
         Melt::strand(material, self.air.nozzle(state, material), self.air.base(b.a[2]), d, state.map_or(1.0, |s| s.fan))
     }
 
-    fn drop_strand(&self, pieces: &[Piece], held: [bool; 2], ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<Laid>) {
+    fn drop_strand(&self, pieces: &[Piece], held: [bool; 2], ground: &mut Ground, out: &mut Vec<Bead>, times: &mut Vec<u32>) {
         let first = &self.beads[pieces[0].bead as usize];
         let d = strand(first);
         let area = std::f32::consts::FRAC_PI_4 * d * d;
@@ -379,9 +412,10 @@ impl Line<'_> {
         }
         strand.finish(held[1], ground);
         let like = Bead { joint: [0.0; 2], flags: STRING, ..*first };
-        strand.beads(&like, |b| {
+        strand.beads(&like, |mut b| {
+            surface::on_plate(&mut b);
             out.push(b);
-            times.push(*laid);
+            times.push(pieces[0].bead);
         });
     }
 }

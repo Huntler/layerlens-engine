@@ -23,13 +23,14 @@ pub mod materials;
 mod melt;
 pub mod params;
 mod plan;
+mod process;
 mod ringing;
 pub mod run;
 mod strings;
 mod surface;
 mod warping;
 
-pub use run::simulate;
+pub use run::{Laying, simulate, simulate_live};
 
 pub(crate) mod rng;
 

@@ -18,11 +18,11 @@ const MIN_HEIGHT: f32 = 0.3;
 
 /// What one layer does to its beads: the sideways shift of the nozzle, its height error, and its own Z.
 #[derive(Clone, Copy)]
-struct Step {
+pub(crate) struct Step {
     /// The sideways shift of the whole layer, mm.
-    shift: [f32; 2],
+    pub shift: [f32; 2],
     /// How far the nozzle sits too high (or too low) on this layer, mm.
-    error: f32,
+    pub error: f32,
     /// The layer's Z: its top and its height, mm.
     layer: [f32; 2],
 }
@@ -34,7 +34,7 @@ pub(crate) fn apply(print: &mut BeadPrint, cfg: &SimConfig) {
     if k == 0.0 || print.layers.is_empty() || print.layer_starts.len() < 2 {
         return;
     }
-    let steps = steps(print, cfg, k);
+    let steps = steps(&print.layers, cfg, k);
     print.beads.par_iter_mut().for_each(|bead| {
         let i = bead.layer as usize;
         let Some(step) = steps.get(i) else { return };
@@ -45,11 +45,10 @@ pub(crate) fn apply(print: &mut BeadPrint, cfg: &SimConfig) {
 
 /// What every layer does: the shift measured from the first layer, so that one stays put, and the height error of the
 /// nozzle on that layer.
-fn steps(print: &BeadPrint, cfg: &SimConfig, k: f32) -> Vec<Step> {
+pub(crate) fn steps(layers: &[[f32; 2]], cfg: &SimConfig, k: f32) -> Vec<Step> {
     let shift = |z: f32| wobble(k * cfg.printer.z_wobble_mm, z, cfg.printer.z_pitch_mm);
-    let base = shift(print.layers[0][0]);
-    print
-        .layers
+    let base = shift(layers.first().map_or(0.0, |l| l[0]));
+    layers
         .iter()
         .enumerate()
         .map(|(i, layer)| Step {

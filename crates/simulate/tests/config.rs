@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 const DEFAULT_JSON: &str = r#"{
   "version": 1,
   "enabled": true,
+  "method": "process",
   "seed": 1,
   "printer": {
     "kinematics": "bedslinger",

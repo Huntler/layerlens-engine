@@ -323,6 +323,12 @@ pub const PARAMETERS: &[Parameter] = &[
 /// Every switch and enum of the config.
 pub const CHOICES: &[Choice] = &[
     Choice {
+        path: "method",
+        label: "Method",
+        options: &["process", "fast"],
+        help: "Process follows the printer move by move, and each line reacts to what was really printed before it. Fast adds the effects to the finished print.",
+    },
+    Choice {
         path: "enabled",
         label: "Simulation",
         options: &["off", "on"],

@@ -113,7 +113,9 @@ pub(crate) struct State {
 pub(crate) struct Inner {
     pub id: u64,
     pub version: AtomicU64,
-    pub pipes: Pipelines,
+    pub pipes: Arc<Pipelines>,
+    /// The volume's buffers, for scenes that share it.
+    buffers: Vec<wgpu::Buffer>,
     pub group0: wgpu::BindGroup,
     /// Whether the scene prints beads (its group 0 carries the BVH and the bead table).
     pub beads: bool,
@@ -317,6 +319,39 @@ impl Scene {
         Scene::build(device, queue, volume, use_beads.then_some(bvh), filaments, setting)
     }
 
+    /// The same scene with other beads. Everything else is shared, so it is quick: a print can be shown while it grows.
+    /// `None` when this is no scene of beads, or when they do not fit a binding of this GPU.
+    pub fn with_other_beads(&self, device: &wgpu::Device, bvh: &layerlens_beads::Bvh) -> Option<Scene> {
+        let inner = &self.0;
+        let (nodes, beads): (&[u8], &[u8]) = (bytemuck::cast_slice(&bvh.nodes), bytemuck::cast_slice(&bvh.beads));
+        if !inner.beads || nodes.len().max(beads.len()) > device.limits().max_storage_buffer_binding_size as usize {
+            return None;
+        }
+        let (nodes, beads) = (buf(device, "ll bnodes", nodes), buf(device, "ll beads", beads));
+        // The materials change in place, so every scene needs its own.
+        let filaments = self.filaments();
+        let mut mat_data = material_bytes(&filaments);
+        mat_data.extend_from_slice(&wire_bytes(&inner.volume.wires));
+        let mats = buf(device, "ll materials", &mat_data);
+        let group0 = make_group0(device, &inner.pipes.layouts.layout0_beads, &inner.buffers, &mats, &[(9, &nodes), (10, &beads)]);
+        let setting_gpu = inner.setting_gpu.lock().ok().and_then(|g| g.clone());
+        Some(Scene(Arc::new(Inner {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            version: AtomicU64::new(0),
+            pipes: inner.pipes.clone(),
+            buffers: inner.buffers.clone(),
+            group0,
+            beads: true,
+            mats,
+            setting_gpu: Mutex::new(setting_gpu),
+            setting_error: RwLock::new(self.setting_error()),
+            info: inner.info.clone(),
+            state: RwLock::new(State { filaments, setting: self.setting(), view: self.view() }),
+            volume: inner.volume.clone(),
+            min_thickness: RwLock::new(None),
+        })))
+    }
+
     fn build(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -326,7 +361,7 @@ impl Scene {
         setting: Setting,
     ) -> Scene {
         let v = &*volume;
-        let pipes = Pipelines::new(device);
+        let pipes = Arc::new(Pipelines::new(device));
         let max_binding = device.limits().max_storage_buffer_binding_size;
         let chunk = ((max_binding / 4) as usize).min(v.attrs.len().max(1)).max(1);
         // Per record: 16 mask words, 16 prefix offsets (attribute index of the first voxel of each word), then
@@ -388,6 +423,7 @@ impl Scene {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             version: AtomicU64::new(0),
             pipes,
+            buffers,
             group0,
             beads: !tail.is_empty(),
             mats,

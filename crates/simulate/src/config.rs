@@ -26,6 +26,17 @@ pub enum Kinematics {
     Cartesian,
 }
 
+/// How the print is simulated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    /// Move by move, in print order: every line reacts to what lies there already.
+    #[default]
+    Process,
+    /// The effects one after the other, each over the whole print.
+    Fast,
+}
+
 /// Which vibration filter the firmware runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -213,6 +224,8 @@ pub struct SimConfig {
     pub version: u32,
     /// Whether the simulation runs at all.
     pub enabled: bool,
+    /// How the print is simulated.
+    pub method: Method,
     /// Seed of every random detail.
     pub seed: u64,
     /// The printer.
@@ -225,7 +238,15 @@ pub struct SimConfig {
 
 impl Default for SimConfig {
     fn default() -> Self {
-        Self { version: 1, enabled: true, seed: 1, printer: Printer::default(), materials: BTreeMap::new(), effects: Effects::default() }
+        Self {
+            version: 1,
+            enabled: true,
+            method: Method::default(),
+            seed: 1,
+            printer: Printer::default(),
+            materials: BTreeMap::new(),
+            effects: Effects::default(),
+        }
     }
 }
 

@@ -1,16 +1,16 @@
 //! The entry point of a run: [`simulate`] takes the toolpath and the config and gives beads back, and reports the
 //! progress and the cancellation the app needs while it runs.
 
-use layerlens_beads::{BeadPrint, nominal};
+use layerlens_beads::{Bead, BeadPrint, nominal};
 use layerlens_toolpath::{Cancel, Progress, Toolpaths};
 
-use crate::config::{Kinematics, SimConfig};
+use crate::config::{Kinematics, Method, SimConfig};
 use crate::flow::Flow;
 use crate::heat::{self, Air};
 use crate::materials::{GENERIC, MaterialProps};
 use crate::plan::plan;
 use crate::ringing::Ringing;
-use crate::{Error, collapse, lay, layer_lines, ringing, strings, surface, warping};
+use crate::{Error, collapse, lay, layer_lines, process, ringing, strings, surface, warping};
 
 /// Simulates a print: the beads `paths` really becomes on the machine `cfg` describes.
 ///
@@ -20,6 +20,33 @@ use crate::{Error, collapse, lay, layer_lines, ringing, strings, surface, warpin
 /// A print without layers is [`Error::Empty`], a cancelled token gives [`Error::Cancelled`], and a run that is off
 /// or whose effects are all zero is exactly the plain [`nominal`] beads.
 pub fn simulate(paths: &Toolpaths, cfg: &SimConfig, progress: &dyn Progress, cancel: &Cancel) -> Result<BeadPrint, Error> {
+    simulate_live(paths, cfg, progress, cancel, &mut |_| ())
+}
+
+/// A layer while it is printed, as [`simulate_live`] shows it.
+#[derive(Clone, Copy, Debug)]
+pub struct Laying<'a> {
+    /// Its index.
+    pub layer: usize,
+    /// What the layer got since the last complete one. A layer comes back when another object of the print adds to it.
+    pub beads: &'a [Bead],
+    /// These beads are final but for the warping at the end; otherwise a longer list follows.
+    pub complete: bool,
+    /// Where the nozzle is, mm.
+    pub nozzle: [f32; 3],
+    /// Time on the printer since the start, s.
+    pub time_s: f64,
+}
+
+/// Like [`simulate`]; `show` sees the print grow. Only [`Method::Process`] prints in order, so the fast method shows
+/// nothing before the end.
+pub fn simulate_live(
+    paths: &Toolpaths,
+    cfg: &SimConfig,
+    progress: &dyn Progress,
+    cancel: &Cancel,
+    show: &mut dyn FnMut(Laying),
+) -> Result<BeadPrint, Error> {
     if paths.layers.is_empty() {
         return Err(Error::Empty);
     }
@@ -49,6 +76,24 @@ pub fn simulate(paths: &Toolpaths, cfg: &SimConfig, progress: &dyn Progress, can
         Kinematics::Bedslinger => ringing::loads(motion, &materials.iter().map(|m| m.density_g_cm3).collect::<Vec<_>>()),
         _ => Vec::new(),
     };
+    if cfg.method == Method::Process {
+        let job = process::Job {
+            paths,
+            motion,
+            plan: &plan,
+            cfg: &cfg,
+            flow: Flow::new(motion, &plan, &cfg, &materials, &air, melts),
+            ringing: (on.ghosting > 0.0).then(|| Ringing::new(&plan, &cfg.printer, &loads)),
+            materials: &materials,
+            air,
+        };
+        let mut out = process::run(&job, progress, cancel, show)?;
+        if on.warping > 0.0 {
+            warping::apply(&mut out, &cfg, &main_material(paths, &materials), &air);
+        }
+        progress.report("SIMULATING", 1.0);
+        return Ok(out);
+    }
     let job = lay::Job {
         motion,
         plan: &plan,

@@ -137,14 +137,19 @@ impl<'a> Flow<'a> {
         let at = |s: f32| within(p, self.start[i], p.time_at(s));
         // Short moves average over their own length only, so what they miss is not counted twice.
         let pressure = if b > a { -lag * (at(b) - at(a)) / (per_mm * (b - a)) } else { 0.0 };
-        let fed = self.fed[i] + f64::from(per_mm * s);
+        (1.0 + self.cfg.effects.flow * self.feeds(i, s, pressure)).clamp(SHARE[0], SHARE[1])
+    }
+
+    /// What the gear, the filament's diameter and slipping add to the share `more` that is too much `s` mm into move `i`.
+    pub fn feeds(&self, i: usize, s: f32, more: f32) -> f32 {
+        let fed = self.fed[i] + f64::from(self.start[i][1] * s);
         let printer = &self.cfg.printer;
         let turn = (fed / f64::from(printer.feeder_circumference_mm)).fract() as f32 * std::f32::consts::TAU;
         let feeder = printer.feeder_eccentricity * turn.sin();
         let drift = printer.filament_drift * (2.0 * rng::noise1(self.cfg.seed, DRIFT, fed / DRIFT_MM) - 1.0);
         let [slips, creep] = self.lost[i];
         let creep = if creep > 0.0 { creep * rng::noise1(self.cfg.seed, JAMS, fed / JAM_MM) } else { 0.0 };
-        (1.0 + self.cfg.effects.flow * (pressure + feeder + drift - slips - creep)).clamp(SHARE[0], SHARE[1])
+        more + feeder + drift - slips - creep
     }
 
     /// Filament still under pressure at the end of move `i`, mm: what can ooze on the way to the next line.
