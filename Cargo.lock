@@ -711,6 +711,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "layerlens-inspect"
+version = "0.1.0"
+dependencies = [
+ "layerlens-beads",
+ "layerlens-gcode",
+ "layerlens-simulate",
+ "layerlens-toolpath",
+ "rayon",
+]
+
+[[package]]
 name = "layerlens-optics"
 version = "0.1.0"
 dependencies = [

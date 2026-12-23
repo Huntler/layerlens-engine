@@ -1,0 +1,19 @@
+[package]
+name = "layerlens-inspect"
+description = "Finds print failures and imperfections in simulated prints and measures how printed parts fit together."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+layerlens-toolpath.workspace = true
+layerlens-beads.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+layerlens-gcode.workspace = true
+layerlens-simulate.workspace = true
+
+[lints]
+workspace = true

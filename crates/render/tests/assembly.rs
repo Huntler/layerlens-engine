@@ -109,3 +109,45 @@ fn the_nearer_part_is_picked() {
         assert_eq!(hit.part, Some(first));
     }
 }
+
+/// Marks of an inspection show as colours, a section takes away what is in front of it, and a close frame comes near.
+#[test]
+fn an_inspection_marks_cuts_and_comes_close() {
+    let Some(s) = Stage::new() else { return };
+    let mut print = beads::nominal(&s.paths);
+    print.beads.iter_mut().for_each(|b| b.mark(3));
+    let bvh = Arc::new(beads::build(&print, &Default::default(), &Cancel::new()).expect("tree"));
+    let part = Part { bvh, placement: Placement::IDENTITY };
+    let bounds = part.bounds();
+    let scene = s.assembly(vec![part], bounds);
+    let red = |scene: &Scene| s.picture(scene).pixels.chunks(4).filter(|p| p[0] > 90 && p[1] < p[0] / 3).count();
+    assert_eq!(red(&scene), 0);
+    let marked = View { color_by: ColorBy::Findings, ..Default::default() };
+    scene.set_view(marked);
+    let whole = red(&scene);
+    assert!(whole > 800, "{whole} red pixels");
+
+    // Cut through the middle, the front half taken away: the pick lands on the cut face.
+    // Not quite level: a level ray would slip through between two layers.
+    let front = Camera { yaw: 0.0, pitch: 0.05, ..Camera::hero(&scene) };
+    let outside = s.pick(&scene, front).expect("a hit").world;
+    let y = bounds.center()[1];
+    scene.set_view(View { section: Some([0.0, -1.0, 0.0, -y]), ..marked });
+    let inside = s.pick(&scene, front).expect("a hit").world;
+    assert!(outside[1] < y - 9.0 && inside[1] > y - 0.01 && inside[1] < y + 9.0, "{outside:?} {inside:?}");
+    assert!(red(&scene) > 400);
+    // All of it cut away.
+    scene.set_view(View { section: Some([0.0, 0.0, 1.0, -1.0]), ..marked });
+    assert_eq!(red(&scene), 0);
+    assert!(s.pick(&scene, front).is_none());
+
+    // Close to the edge at the right the part fills one half of the picture.
+    let edge = [bounds.max[0], y, bounds.center()[2]];
+    let spot = Bounds { min: edge.map(|v| v - 1.0), max: edge.map(|v| v + 1.0) };
+    scene.set_view(View { frame: Some(spot), ..marked });
+    let mut view = Viewport::new(&s.device, [96, 96]);
+    view.draw(&s.device, &s.queue, &scene, &front, &Light::default(), Quality::Progressive);
+    let at = view.last_frame().and_then(|f| f.project(edge)).expect("in front");
+    assert!((at[0] - 48.0).abs() < 1.0 && (at[1] - 48.0).abs() < 1.0, "{at:?}");
+    assert!(view.pick(&scene, [40.0, 48.0]).is_some() && view.pick(&scene, [70.0, 48.0]).is_none());
+}

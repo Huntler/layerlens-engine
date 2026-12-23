@@ -351,6 +351,8 @@ pub enum ColorBy {
     Feature,
     /// Layer print time.
     LayerTime,
+    /// What an inspection marked (`Bead::mark`): yellow, orange and red on grey. Only beads carry marks.
+    Findings,
 }
 
 /// Clipping and display options.
@@ -364,11 +366,16 @@ pub struct View {
     pub color_by: ColorBy,
     /// Highlight the cut face when clipping layers.
     pub cut_highlight: bool,
+    /// What the camera frames and turns around instead of the whole print, for a close look at one spot.
+    pub frame: Option<layerlens_toolpath::Bounds>,
+    /// Cuts the print open: a unit direction and a distance; what lies beyond `direction · p = distance` is taken away. The
+    /// room around the print stays, and so do prints shown as voxels.
+    pub section: Option<[f32; 4]>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { max_layer: None, hidden_features: 0, color_by: ColorBy::Filament, cut_highlight: false }
+        View { max_layer: None, hidden_features: 0, color_by: ColorBy::Filament, cut_highlight: false, frame: None, section: None }
     }
 }
 

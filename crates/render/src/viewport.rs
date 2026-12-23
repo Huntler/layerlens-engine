@@ -47,6 +47,7 @@ pub(crate) struct Params {
     imp0: [f32; 4],
     imp1: [f32; 4],
     adapt: [f32; 4],
+    section: [f32; 4],
 }
 
 const F_DOF: u32 = 1;
@@ -59,6 +60,8 @@ const F_CUT: u32 = 64;
 const F_DENOISE: u32 = 128;
 const F_LINEAR_OUT: u32 = 256;
 const F_GLOSS: u32 = 512;
+const F_BY_FINDING: u32 = 1024;
+const F_SECTION: u32 = 2048;
 
 /// Everything one dispatch needs.
 pub(crate) struct Job {
@@ -140,7 +143,12 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
     match view.color_by {
         ColorBy::Feature => flags |= F_BY_FEATURE,
         ColorBy::LayerTime => flags |= F_BY_TIME,
+        ColorBy::Findings => flags |= F_BY_FINDING,
         ColorBy::Filament => {}
+    }
+    let section = view.section.filter(|_| scene.0.beads);
+    if section.is_some() {
+        flags |= F_SECTION;
     }
     if view.cut_highlight {
         flags |= F_CUT;
@@ -204,6 +212,7 @@ pub(crate) fn make_params(scene: &Scene, light: &Light, job: &Job) -> Params {
         imp0: [imp[0], imp[1], imp[2], imp[3]],
         imp1: [imp[4], imp[5], imp[6], if imp[1] > 0.0 { info.wires as f32 } else { 0.0 }],
         adapt,
+        section: section.unwrap_or([0.0; 4]),
     }
 }
 
@@ -671,7 +680,7 @@ impl Viewport {
             self.target = Some(Target::new(device, internal[0] * internal[1], self.size));
             self.reset_progress();
         }
-        let frame = camera.frame_lens(&scene.bounds(), &scene.setting().def, self.size, self.points_to_px, scene.setting().options().lens.model);
+        let frame = camera.frame_scene(scene, self.size, self.points_to_px);
         self.last_frame = Some(frame);
         let key = Viewport::state_key(scene, camera, light, self.size, self.max_samples ^ (self.denoise as u32) << 16);
         if moving || settling {
@@ -797,10 +806,22 @@ impl Viewport {
         Status { samples: self.samples, max_samples: self.max_samples, done, quick: false, needs_redraw: !done }
     }
 
+    /// The ray through the pixel at `px`, from where it meets what the view leaves of the print; `None` before the first draw
+    /// and where the whole ray is cut away.
+    pub fn ray(&self, scene: &Scene, px: [f32; 2]) -> Option<([f32; 3], [f32; 3])> {
+        let (o, d) = self.last_frame?.ray(px);
+        let Some([x, y, z, at]) = scene.view().section.filter(|_| scene.0.beads) else { return Some((o, d)) };
+        let (above, rise) = (camera::dot([x, y, z], o) - at, camera::dot([x, y, z], d));
+        match above > 0.0 {
+            false => Some((o, d)),
+            true if rise >= -1e-6 => None,
+            true => Some((camera::add(o, camera::scale(d, above / -rise)), d)),
+        }
+    }
+
     /// What the pixel at `px` (in pixels) shows, traced on the CPU against the volume, or the beads of an assembly.
     pub fn pick(&self, scene: &Scene, px: [f32; 2]) -> Option<Hit> {
-        let frame = self.last_frame?;
-        let (o, d) = frame.ray(px);
+        let (o, d) = self.ray(scene, px)?;
         let view = scene.view();
         if scene.is_assembly() {
             return pick_part(&scene.0.parts, o, d, view.hidden_features);
@@ -1025,7 +1046,7 @@ fn render_tiles(r: &StillRequest<'_>, linear: bool) -> Result<Tiles, Error> {
     let binding = device.limits().max_storage_buffer_binding_size;
     let single = w * h <= 2048 * 2048 && (w + 2 * apron) as u64 * (h + 2 * apron) as u64 * 16 <= binding;
     let tile = if single { w.max(h) } else { 1024u32 };
-    let mut frame = r.camera.frame_lens(&scene.bounds(), &scene.setting().def, [w, h], 1.0, scene.setting().options().lens.model);
+    let mut frame = r.camera.frame_scene(scene, [w, h], 1.0);
     if let Some(f) = r.framing {
         // Roll first (about the view axis), then aim, so the print lands exactly on the aimed pixel.
         frame = frame.rolled(f.roll);

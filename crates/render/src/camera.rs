@@ -117,22 +117,30 @@ impl Camera {
     /// Like [`Camera::frame`] through a lens model: the focal length is the lens's (full-frame equivalent) and zoom
     /// moves the camera instead, so framing matches the pinhole camera while perspective follows the lens.
     pub fn frame_lens(&self, bounds: &Bounds, def: &SettingDef, size: [u32; 2], points_to_px: f32, lens: LensModel) -> CameraFrame {
-        let c = self.clamped();
         // A scene can ask to frame at least a minimum box (the book: a bookmark), so small prints still show it.
-        let grown;
-        let bounds = if let Some([mx, my]) = def.manifest.camera.frame_min {
-            let ctr = bounds.center();
-            let s = bounds.size();
-            let hx = s[0].max(mx) * 0.5;
-            let hy = s[1].max(my) * 0.5;
-            grown = Bounds { min: [ctr[0] - hx, ctr[1] - hy, bounds.min[2]], max: [ctr[0] + hx, ctr[1] + hy, bounds.max[2]] };
-            &grown
-        } else {
-            bounds
-        };
+        let Some([mx, my]) = def.manifest.camera.frame_min else { return self.frame_box(bounds, 5.0, def, size, points_to_px, lens) };
+        let (ctr, s) = (bounds.center(), bounds.size());
+        let (hx, hy) = (s[0].max(mx) * 0.5, s[1].max(my) * 0.5);
+        let grown = Bounds { min: [ctr[0] - hx, ctr[1] - hy, bounds.min[2]], max: [ctr[0] + hx, ctr[1] + hy, bounds.max[2]] };
+        self.frame_box(&grown, 5.0, def, size, points_to_px, lens)
+    }
+
+    /// The camera of a scene: around the print, or close to what its view frames.
+    pub(crate) fn frame_scene(&self, scene: &crate::Scene, size: [u32; 2], points_to_px: f32) -> CameraFrame {
+        let setting = scene.setting();
+        let lens = setting.options().lens.model;
+        match scene.view().frame {
+            // From afar: near its spot the eye could be inside the print.
+            Some(spot) => self.frame_box(&spot, 300.0, &setting.def, size, points_to_px, lens),
+            None => self.frame_lens(&scene.bounds(), &setting.def, size, points_to_px, lens),
+        }
+    }
+
+    fn frame_box(&self, bounds: &Bounds, least: f32, def: &SettingDef, size: [u32; 2], points_to_px: f32, lens: LensModel) -> CameraFrame {
+        let c = self.clamped();
         let target = bounds.center();
         let s = bounds.size();
-        let dist = 2.2 * s[0].max(s[1]).max(s[2] * 0.6).max(5.0);
+        let dist = 2.2 * s[0].max(s[1]).max(s[2] * 0.6).max(least);
         let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
         // Fit the focal length so the box fills 86% of the view from the default angle.
         let hero = Camera::hero_for(def);

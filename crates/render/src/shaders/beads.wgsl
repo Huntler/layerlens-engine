@@ -349,10 +349,43 @@ fn assembly_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, shadow: bool) -> Hit 
 // First or closest hit of the ray on the print. mode 1 = shadow: any hit will do.
 fn print_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, lod: bool, mode: u32, rng: ptr<function, Rng>) -> Hit {
     if arrayLength(&bnodes) < 20u { return miss(); }
+    if (P.setting.z & F_SECTION) == 0u { return whole_trace(ro, rd, tmax, mode); }
+    // Cut open: only the part of the ray on the kept side counts.
+    let above = dot(P.section.xyz, ro) - P.section.w;
+    let rise = dot(P.section.xyz, rd);
+    if above <= 0.0 {
+        let end = select(tmax, min(tmax, -above / max(rise, 1e-12)), rise > 0.0);
+        return whole_trace(ro, rd, end, mode);
+    }
+    if rise >= -1e-6 { return miss(); }
+    let skip = above / -rise;
+    if skip >= tmax { return miss(); }
+    var h = whole_trace(ro + rd * skip, rd, tmax - skip, mode);
+    if h.kind == 0u { return h; }
+    if h.t < 1e-3 {
+        // The ray starts inside a line: this is the cut face.
+        h.n = P.section.xyz;
+        h.face = 3u;
+    }
+    h.t += skip;
+    return h;
+}
+
+fn whole_trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, mode: u32) -> Hit {
     if P.setting.x != 0u { return assembly_trace(ro, rd, tmax, mode == 1u); }
     let n = tree_trace(0u, ro, rd, tmax, mode == 1u);
     if n.i == NO_BEAD { return miss(); }
     return bead_res(n.i, n.t, ro, rd);
+}
+
+// The marks of an inspection: nothing, minor, moderate, severe.
+fn finding_color(mark: u32) -> vec3<f32> {
+    switch mark {
+        case 1u: { return rgb8(255.0, 214.0, 70.0); }
+        case 2u: { return rgb8(255.0, 130.0, 30.0); }
+        case 3u: { return rgb8(235.0, 30.0, 40.0); }
+        default: { return rgb8(176.0, 178.0, 184.0); }
+    }
 }
 
 // Bead shading: the geometric normal (the grooves are real geometry now), colours by feature and layer time as in
@@ -372,7 +405,9 @@ fn print_shade(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<functi
         s.albedo = feature_color(feature);
     } else if (flags & F_BY_TIME) != 0u {
         s.albedo = time_ramp(layers[iz].z);
-    } else if bounce == 0u && P.setting.x == 0u {
+    } else if (flags & F_BY_FINDING) != 0u {
+        s.albedo = finding_color((beads[h.mat * 10u + 8u] >> 12u) & 3u);
+    } else if bounce == 0u && P.setting.x == 0u && h.face != 3u {
         let inward = -h.n;
         s.albedo = inward_color(p + inward * 0.004, inward, fil, rng);
     } else {

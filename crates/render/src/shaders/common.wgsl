@@ -32,6 +32,7 @@ struct Params {
     imp0: vec4<f32>,      // imperfections (R5): banding, strings, support scars, layer colour
     imp1: vec4<f32>,      // dust, fingerprints, overhang bloom, string count (0 = none)
     adapt: vec4<f32>,     // adaptive sampling: minimum samples per tile, relative tolerance, luminance floor, max pixels over tolerance
+    section: vec4<f32>,   // the print is cut open beyond dot(xyz, p) = w (F_SECTION)
 }
 
 const F_DOF: u32 = 1u;
@@ -44,6 +45,8 @@ const F_CUT: u32 = 64u;
 const F_DENOISE: u32 = 128u;
 const F_LINEAR_OUT: u32 = 256u;
 const F_GLOSS: u32 = 512u;
+const F_BY_FINDING: u32 = 1024u;
+const F_SECTION: u32 = 2048u;
 
 
 const PI: f32 = 3.14159265359;

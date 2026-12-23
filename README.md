@@ -34,6 +34,7 @@ too few storage buffers, and the renderer would panic.
 | `layerlens-optics` | filaments, TD model, colour maths, library (TOML) |
 | `layerlens-voxel` | stadium rasteriser → sparse brick `Volume`, budget and presets |
 | `layerlens-render` | wgpu path tracer, settings, SVGF denoiser, stills, CPU reference |
+| `layerlens-inspect` | flaws of a simulated print and the fit of assembled parts, measured on the beads |
 | `layerlens-egui` | `SceneView` widget for egui/eframe hosts |
 
 `layerlens-render` has two optional features, both on by

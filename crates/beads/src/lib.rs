@@ -8,6 +8,7 @@
 #![deny(missing_docs)]
 
 mod bvh;
+mod near;
 mod nominal;
 mod part;
 mod shape;
@@ -17,6 +18,7 @@ use layerlens_toolpath::{Bounds, Feature};
 use rayon::prelude::*;
 
 pub use bvh::{BuildOptions, Bvh, GpuNode, Group, assemble, build, build_group};
+pub use near::near;
 pub use nominal::{join, nominal};
 pub use part::{Part, Placement};
 pub use shape::{bead_hit, bead_normal, bead_sdf};
@@ -28,6 +30,10 @@ pub const SEAM: u8 = 1;
 pub const STRING: u8 = 2;
 /// The bead belongs to layer 0, on the plate.
 pub const FIRST: u8 = 4;
+/// Plastic that nothing held and that came down; always together with [`STRING`].
+pub const FALLEN: u8 = 8;
+/// Where the mark of an inspection starts in the flags: two bits, see [`Bead::mark`].
+const MARK_SHIFT: u8 = 4;
 
 /// One extruded piece of plastic: a straight sweep from `a` to `b` whose width, height and centre line can differ
 /// at the two ends. `a` and `b` carry the middle of the bead's height.
@@ -109,7 +115,7 @@ impl BeadPrint {
 impl BeadPrint {
     /// The objects of a plate as prints of their own, one per box (see `Toolpaths::objects`): the beads whose middle lies
     /// inside, seen from above, and in the smallest box where several overlap. What is taken off a print before it is
-    /// put together is left out: strings, wipe tower, skirt, brim and support.
+    /// put together is left out: strings (but not what fell, which is part of the part), wipe tower, skirt, brim and support.
     pub fn split(&self, boxes: &[Bounds]) -> Vec<BeadPrint> {
         /// Room for what the simulation moved, mm.
         const MARGIN: f32 = 0.5;
@@ -118,7 +124,7 @@ impl BeadPrint {
         order.sort_by(|&a, &b| area(a).total_cmp(&area(b)));
         let owner = |bead: &Bead| {
             let gone = matches!(Feature::from_id(bead.feature), Feature::WipeTower | Feature::SkirtBrim | Feature::Support);
-            if gone || bead.flags & STRING != 0 {
+            if gone || bead.flags & (STRING | FALLEN) == STRING {
                 return None;
             }
             let inside = |i: usize, k: usize| {
@@ -138,6 +144,18 @@ impl BeadPrint {
             parts.iter_mut().for_each(|p| p.layer_starts.push(p.beads.len() as u32));
         }
         parts
+    }
+}
+
+impl Bead {
+    /// Marks the bead for [`GpuBead`] viewers that colour what an inspection found: 0 for nothing, 1 to 3 for how bad.
+    pub fn mark(&mut self, mark: u8) {
+        self.flags = self.flags & !(3 << MARK_SHIFT) | mark.min(3) << MARK_SHIFT;
+    }
+
+    /// The mark of an inspection, 0 to 3.
+    pub fn marked(&self) -> u8 {
+        self.flags >> MARK_SHIFT & 3
     }
 }
 
@@ -298,6 +316,15 @@ mod tests {
         assert_eq!(GpuBead::pack(&Bead { filament: 250, ..exact }).unpack().filament, 250 & 15);
     }
 
+    #[test]
+    fn a_mark_survives_packing_and_leaves_the_flags() {
+        let mut bead = Bead { flags: SEAM | STRING | FALLEN, ..cylinder().1.beads[0] };
+        bead.mark(3);
+        bead.mark(2);
+        let back = GpuBead::pack(&bead).unpack();
+        assert_eq!((back.marked(), back.flags & 15), (2, SEAM | STRING | FALLEN));
+    }
+
     /// A small cylinder as toolpaths and as its plain beads.
     fn cylinder() -> (Toolpaths, BeadPrint) {
         let g = synth::cylinder(20.0, 4.0, [100.0, 100.0]);
@@ -357,16 +384,17 @@ mod tests {
             bead(1.0, 0, wall, 0),
             bead(5.0, 0, wall, 0), // in the small box inside the first
             bead(5.0, 0, wall, STRING),
+            bead(5.0, 0, wall, STRING | FALLEN),
             bead(30.0, 0, wall, 0),
             bead(1.0, 1, Feature::WipeTower, 0),
             bead(60.0, 1, wall, 0), // in no box
             bead(30.0, 1, wall, 0),
         ];
-        let print = BeadPrint { beads, layer_starts: vec![0, 4, 7], layers: vec![[0.2, 0.2], [0.4, 0.2]], layer_time: vec![1.0; 2] };
+        let print = BeadPrint { beads, layer_starts: vec![0, 5, 8], layers: vec![[0.2, 0.2], [0.4, 0.2]], layer_time: vec![1.0; 2] };
         let square = |x0: f32, x1: f32| Bounds { min: [x0, 0.0, 0.0], max: [x1, 10.0, 1.0] };
         let parts = print.split(&[square(0.0, 20.0), square(4.0, 8.0), square(28.0, 35.0), Bounds::EMPTY]);
         let counts: Vec<[usize; 2]> = parts.iter().map(|p| [p.layer(0).len(), p.layer(1).len()]).collect();
-        assert_eq!(counts, [[1, 0], [1, 0], [1, 1], [0, 0]]);
+        assert_eq!(counts, [[1, 0], [2, 0], [1, 1], [0, 0]]);
         assert!(parts.iter().all(|p| p.layers == print.layers));
     }
 

@@ -3,7 +3,7 @@
 //! everything else leaves the nozzle as a hot strand that falls, stretches, tears and piles up. The next layer then
 //! finds air where plastic should be and falls as well: that, and nothing else, makes the spaghetti.
 
-use layerlens_beads::{Bead, BeadPrint, SEAM, STRING};
+use layerlens_beads::{Bead, BeadPrint, FALLEN, SEAM, STRING};
 use layerlens_toolpath::Motion;
 
 use crate::config::SimConfig;
@@ -411,7 +411,7 @@ impl Line<'_> {
             strand.feed([from, to], (w - 0.2146 * h).max(0.1 * w) * h * way, area, way / if speed > 5.0 { speed } else { 50.0 }, ground);
         }
         strand.finish(held[1], ground);
-        let like = Bead { joint: [0.0; 2], flags: STRING, ..*first };
+        let like = Bead { joint: [0.0; 2], flags: STRING | FALLEN, ..*first };
         strand.beads(&like, |mut b| {
             surface::on_plate(&mut b);
             out.push(b);
