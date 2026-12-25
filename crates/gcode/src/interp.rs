@@ -274,6 +274,9 @@ impl Interp<'_> {
                 }
             }),
             Cmd::Fan(f) => self.mark(|s| s.fan = f),
+            Cmd::SideFan(f) => self.mark(|s| s.aux_fan = f),
+            Cmd::ChamberFan(f) => self.mark(|s| s.chamber_fan = f),
+            Cmd::Advance(k) => self.mark(|s| s.advance_s = Some(k)),
             Cmd::NozzleTemp(t, tool) => {
                 // T may name another tool than the one printing now: then the temperature is not ours.
                 if tool == NO_TOOL || tool == self.tool {

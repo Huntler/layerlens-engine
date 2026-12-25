@@ -34,7 +34,9 @@ too few storage buffers, and the renderer would panic.
 | `layerlens-optics` | filaments, TD model, colour maths, library (TOML) |
 | `layerlens-voxel` | stadium rasteriser → sparse brick `Volume`, budget and presets |
 | `layerlens-render` | wgpu path tracer, settings, SVGF denoiser, stills, CPU reference |
+| `layerlens-simulate` | what the printer really lays down: nozzle pressure, heat, stress, plastic in the air. Constants in `CONSTANTS.md`, a print to measure them in `CALIBRATION.md` |
 | `layerlens-inspect` | flaws of a simulated print and the fit of assembled parts, measured on the beads |
+| `layerlens-optimize` | finds the slicer settings that print a part best: slice, simulate, inspect, learn. The app brings the slicer |
 | `layerlens-egui` | `SceneView` widget for egui/eframe hosts |
 
 `layerlens-render` has two optional features, both on by

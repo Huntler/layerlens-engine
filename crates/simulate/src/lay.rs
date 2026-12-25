@@ -47,6 +47,8 @@ pub(crate) struct Laid {
     pub speed: f32,
     /// Index of the move that laid it.
     pub by: u32,
+    /// How well it is welded to what is below, 0 to 1.
+    pub bond: f32,
 }
 
 /// What laying needs besides the toolpath.
@@ -115,14 +117,14 @@ impl Job<'_> {
             let from = out.len();
             let Some(along) = self.along(segment, m as usize) else {
                 out.push(*bead);
-                laid.push(Laid { time: self.plan.get(m as usize).map_or(0.0, |p| p.t0 as f32), speed: 0.0, by: m });
+                laid.push(Laid { time: self.plan.get(m as usize).map_or(0.0, |p| p.t0 as f32), speed: 0.0, by: m, bond: 1.0 });
                 continue;
             };
             self.look(bead, m as usize, along, scars.get(i).map(|s| (*s, scar)), &mut samples);
             cut(bead, &samples, &mut out, |f| {
                 let p = &self.plan[m as usize];
                 let t = p.time_at(along[0] + (along[1] - along[0]) * f);
-                laid.push(Laid { time: (p.t0 + f64::from(t)) as f32, speed: p.speed_at(t), by: m });
+                laid.push(Laid { time: (p.t0 + f64::from(t)) as f32, speed: p.speed_at(t), by: m, bond: 1.0 });
             });
             debug_assert_eq!(out.len() - from, laid.len() - from);
         }

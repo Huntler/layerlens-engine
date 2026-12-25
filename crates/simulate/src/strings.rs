@@ -14,8 +14,10 @@ use crate::plan::Planned;
 use crate::rng;
 use crate::surface::Picture;
 
-/// Filament that runs out of an open, idle nozzle, mm/s (estimated).
+/// Filament that runs out of an open, idle nozzle, mm/s, where the pressure in it is not known (estimated).
 const OOZE: f32 = 0.03;
+/// The fan blows a thread aside by this many times what it hangs through (estimated).
+const BLOWN: f32 = 0.6;
 /// A retraction of this much leaves a third of the ooze, mm (estimated for direct drive).
 const RETRACT: f32 = 0.3;
 /// Share of the ooze a wipe leaves (estimated).
@@ -32,6 +34,11 @@ const GAP: f32 = 1.0;
 const BREAKS: f32 = 25.0;
 /// Pieces of a thread: it hangs through.
 const PIECES: usize = 6;
+/// How much more soaked filament strings (estimated).
+const WET: f32 = 3.0;
+/// Steam in soaked filament pushes the melt out although the filament is pulled back: the least share of the ooze that is left
+/// (estimated).
+const STEAMS: f32 = 0.6;
 /// Tag in the random hashes.
 const TAG: u64 = 0x57B1;
 
@@ -91,23 +98,28 @@ fn owner(from: Feature, to: Feature) -> Feature {
 }
 
 /// One thread from `a` to `b`, or the hair that is left of it.
-fn thread([a, b]: [[f32; 2]; 2], z: f32, thick: f32, left: f32, like: &Bead, out: &mut Vec<Bead>) {
+fn thread([a, b]: [[f32; 2]; 2], z: f32, [thick, left, fan]: [f32; 3], like: &Bead, out: &mut Vec<Bead>) {
     let long = (b[0] - a[0]).hypot(b[1] - a[1]) * left;
     let deep = (0.004 * long * long).min(0.15 * long).min(1.5);
     let point = |k: usize| {
         let f = k as f32 / PIECES as f32;
         // A whole thread hangs between its ends, a hair falls towards its tip.
         let sink = if left < 1.0 { f * f } else { 4.0 * f * (1.0 - f) };
-        [a[0] + (b[0] - a[0]) * f * left, a[1] + (b[1] - a[1]) * f * left, (z - deep * sink).max(thick * 0.5)]
+        [a[0] + (b[0] - a[0]) * f * left, a[1] + (b[1] - a[1]) * f * left + BLOWN * fan * deep * sink, (z - deep * sink).max(thick * 0.5)]
     };
-    let size = |k: usize| if left < 1.0 { thick * (1.0 - 0.7 * k as f32 / PIECES as f32) } else { thick };
+    let size = |k: usize| {
+        let f = k as f32 / PIECES as f32;
+        // It is drawn thinnest in the middle, a hair at its tip.
+        thick * if left < 1.0 { 1.0 - 0.7 * f } else { 1.15 - 0.9 * f * (1.0 - f) }
+    };
     for k in 0..PIECES {
         let sizes = [size(k), size(k + 1)];
         out.push(Bead { a: point(k), b: point(k + 1), width: sizes, height: sizes, joint: [0.0; 2], flags: STRING, ..*like });
     }
 }
 
-/// The threads of one layer. `size` is its top and height, `leftover` the filament still under pressure after a move, mm.
+/// The threads of one layer. `size` is its top and height, `leftover` the
+/// filament that comes out of the nozzle after a move, mm, by what an open nozzle would lose and the share that a retraction leaves.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layer(
     beads: &[Bead],
@@ -115,7 +127,7 @@ pub(crate) fn layer(
     size: [f32; 2],
     motion: &Motion,
     plan: &[Planned],
-    leftover: &dyn Fn(usize) -> f32,
+    leftover: &dyn Fn(usize, f32, f32) -> f32,
     materials: &[MaterialProps],
     air: &Air,
     cfg: &SimConfig,
@@ -132,19 +144,20 @@ pub(crate) fn layer(
     if ways.is_empty() {
         return out;
     }
-    let mut solid: Picture<bool> = Picture::around(beads);
+    let mut solid: Picture<bool> = Picture::around(beads.iter().filter(|b| b.flags & STRING == 0));
     beads.iter().filter(|b| b.flags & STRING == 0).for_each(|b| solid.paint(b, true, |c, _| *c = true));
     for (after, owner, t) in ways {
         let state = motion.states.get(motion.moves[after].state as usize);
         let tool = state.map_or(0, |s| s.tool);
         let material = materials.get(tool as usize).unwrap_or(&GENERIC);
         let runs = runs(material, air.nozzle(state, material));
-        let kept = (-t.retracted / RETRACT).exp();
-        let runny = (OOZE * runs * t.time + leftover(after)) * FILAMENT * kept;
+        let wet = cfg.printer.filament_wetness;
+        let kept = (-t.retracted / RETRACT).exp().max(STEAMS * wet);
+        let runny = leftover(after, OOZE * runs * t.time, kept).max(0.0) * FILAMENT;
         // Mostly next to nothing, now and then a lot.
         let drawn = -rng::unit(rng::hash(cfg.seed, TAG + 3, after as u64, 0)).max(1e-6).ln();
         let tip = TIP * runs * drawn * (CLINGS + (1.0 - CLINGS) * kept);
-        let ooze = cfg.effects.stringing * material.oozing * (runny + tip) * if t.wiped { WIPE } else { 1.0 };
+        let ooze = cfg.effects.stringing * material.oozing * (1.0 + WET * wet) * (runny + tip) * if t.wiped { WIPE } else { 1.0 };
         let all: f32 = t.way.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
         for (g, gap) in gaps(&t.way, &solid).into_iter().enumerate() {
             let luck = |n: u64| rng::unit(rng::hash(cfg.seed, TAG + n, after as u64, g as u64));
@@ -157,7 +170,8 @@ pub(crate) fn layer(
             let breaks = luck(1) > (-0.7 * long / BREAKS).exp();
             let left = if breaks { (0.15 + 0.5 * luck(2)).min(8.0 / long) } else { 1.0 };
             let z = size[0] - size[1] * 0.5;
-            thread(gap, z, thick.min(THREAD[1]), left, &Bead { filament: tool & 15, feature: owner as u8, ..*like }, &mut out);
+            let fan = state.map_or(0.0, |s| s.fan.clamp(0.0, 1.0));
+            thread(gap, z, [thick.min(THREAD[1]), left, fan], &Bead { filament: tool & 15, feature: owner as u8, ..*like }, &mut out);
         }
     }
     out
@@ -175,7 +189,7 @@ pub(crate) fn add(
 ) -> BeadPrint {
     let threads: Vec<Vec<Bead>> = (0..print.layers.len())
         .into_par_iter()
-        .map(|l| layer(print.layer(l), l, print.layers[l], motion, plan, &|m| flow.leftover(m), materials, air, cfg))
+        .map(|l| layer(print.layer(l), l, print.layers[l], motion, plan, &|m, open, kept| (open + flow.leftover(m)) * kept, materials, air, cfg))
         .collect();
     let mut beads = Vec::with_capacity(print.beads.len() + threads.iter().map(Vec::len).sum::<usize>());
     let mut layer_starts = vec![0u32];
@@ -197,7 +211,7 @@ mod tests {
     use crate::plan::plan;
 
     /// Two towers 20 mm apart, 10 layers, with `retract` mm of retraction on the way; how many pieces of string.
-    fn towers(retract: f32, material: MaterialProps, strength: f32) -> usize {
+    fn towers(retract: f32, material: MaterialProps, strength: f32, wet: f32) -> usize {
         let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nG1 X0 Y0 F6000\n");
         for l in 0..10 {
             g += &format!(";LAYER_CHANGE\n;Z:{z}\n;HEIGHT:0.2\nG1 Z{z}\n;TYPE:Outer wall\n", z = 0.2 * (l + 1) as f32);
@@ -217,10 +231,11 @@ mod tests {
         let paths = read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses");
         let mut cfg = SimConfig::default();
         cfg.effects.stringing = strength;
+        cfg.printer.filament_wetness = wet;
         let motion = paths.motion.as_deref().expect("a motion log");
         let plan = plan(motion, &cfg.printer);
         let air = Air::new(motion, &cfg);
-        let flow = Flow::new(motion, &plan, &cfg, &[material], &air, None);
+        let flow = Flow::new(motion, &plan, &cfg, &[material], &air, &crate::nozzle::Hotend { bore: 0.4, melts: 60.0, volume: 80.0, tube: 0.0 });
         let out = add(nominal(&paths), motion, &plan, &flow, &[material], &air, &cfg);
         assert_eq!(*out.layer_starts.last().expect("starts") as usize, out.beads.len());
         for b in out.beads.iter().filter(|b| b.flags & STRING != 0) {
@@ -231,9 +246,10 @@ mod tests {
 
     #[test]
     fn retraction_stops_the_strings() {
-        assert!(towers(0.0, PLA, 1.0) >= 5 * PIECES);
-        assert_eq!(towers(1.5, PLA, 1.0), 0);
-        assert_eq!(towers(0.0, PLA, 0.0), 0);
-        assert!(towers(0.0, PETG, 1.0) >= towers(0.0, PLA, 1.0));
+        assert!(towers(0.0, PLA, 1.0, 0.0) >= 5 * PIECES);
+        assert_eq!(towers(1.5, PLA, 1.0, 0.0), 0);
+        assert_eq!(towers(0.0, PLA, 0.0, 0.0), 0);
+        assert!(towers(1.5, PLA, 1.0, 1.0) >= 5 * PIECES, "steam pushes the melt out all the same");
+        assert!(towers(0.0, PETG, 1.0, 0.0) >= towers(0.0, PLA, 1.0, 0.0));
     }
 }

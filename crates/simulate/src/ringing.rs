@@ -7,6 +7,9 @@
 //! The input shaper splits every command into delayed impulses. As the spring is linear, the nozzle is at the weighted
 //! mean of its plain positions at those times. That mean also rounds the path a little, which on curves outweighs the
 //! outward swing. The delays are counted from their mean: a shaper makes everything late, the filament included.
+//!
+//! The guides rub: a constant force `F` against the way an axis moves, whatever its speed, so that the nozzle trails by `F/(m·ω²)`. An
+//! axis that stops stays stuck where it trails, until it moves the other way.
 
 use layerlens_toolpath::{Motion, move_flags};
 use rayon::prelude::*;
@@ -105,6 +108,23 @@ pub(crate) struct Ringing<'a> {
     springs: Vec<[Spring; 2]>,
     shapers: [Vec<(f64, f64)>; 2],
     states: Vec<State>,
+    /// Per move, which way each axis goes or went last, and what the friction would slow it by, mm/s².
+    ways: Vec<[i8; 2]>,
+    rubs: [f64; 2],
+}
+
+/// Which way each axis goes in every move; one that stands still keeps its last way.
+fn ways(plan: &[Planned]) -> Vec<[i8; 2]> {
+    let mut way = [0i8; 2];
+    let one = |p: &Planned| {
+        for (w, d) in way.iter_mut().zip(p.dir) {
+            if p.len > 0.0 && d.abs() > 1e-3 {
+                *w = if d > 0.0 { 1 } else { -1 };
+            }
+        }
+        way
+    };
+    plan.iter().map(one).collect()
 }
 
 impl<'a> Ringing<'a> {
@@ -114,6 +134,11 @@ impl<'a> Ringing<'a> {
         let springs: Vec<[Spring; 2]> =
             (0..plan.len().div_ceil(CHUNK)).map(|c| [Spring::new(printer.x, 1.0), Spring::new(printer.y, heavier(c))]).collect();
         let shapers = [impulses(&printer.input_shaper, printer.x), impulses(&printer.input_shaper, printer.y)];
+        // N over g is 10⁶ mm/s². The bed moves along Y where it has a load.
+        let rubs = [printer.head_mass_g, if loads.is_empty() { printer.head_mass_g } else { printer.bed_mass_g }]
+            .map(|m| 1e6 * f64::from(printer.guide_friction_n / m.max(1.0)));
+        let ways = ways(plan);
+        let rub = |i: usize, axis: usize| rubs[axis] * f64::from(ways[i][axis]);
         let mut states = vec![State::default(); plan.len()];
         states.par_chunks_mut(CHUNK).enumerate().for_each(|(c, out)| {
             let first = c * CHUNK;
@@ -127,11 +152,11 @@ impl<'a> Ringing<'a> {
                     out[i - first] = s.map(|axis| axis.map(|x| x as f32));
                 }
                 for (axis, spring) in springs[c].iter().enumerate() {
-                    s[axis] = advance(plan, i, axis, spring, s[axis], plan[i].time);
+                    s[axis] = advance(plan, [i, axis], (spring, rub(i, axis)), s[axis], plan[i].time);
                 }
             }
         });
-        Ringing { plan, springs, shapers, states }
+        Ringing { plan, springs, shapers, states, ways, rubs }
     }
 
     /// Offset of the nozzle from its commanded XY, `dt` seconds into move `i`, mm.
@@ -160,12 +185,13 @@ impl<'a> Ringing<'a> {
         }
         let since = (t - plan[j].t0).max(0.0) as f32;
         let start = self.states[j][axis].map(f64::from);
-        way + along(j, since) - along(i, dt) + advance(plan, j, axis, &self.springs[j / CHUNK][axis], start, since)[0]
+        way + along(j, since) - along(i, dt)
+            + advance(plan, [j, axis], (&self.springs[j / CHUNK][axis], self.rubs[axis] * f64::from(self.ways[j][axis])), start, since)[0]
     }
 }
 
-/// `state` at the start of move `i`, moved on by `dt` seconds within that move.
-fn advance(plan: &[Planned], i: usize, axis: usize, spring: &Spring, mut state: [f64; 2], dt: f32) -> [f64; 2] {
+/// `state` of an axis at the start of move `i`, moved on by `dt` seconds within that move, against the friction `rub`.
+fn advance(plan: &[Planned], [i, axis]: [usize; 2], (spring, rub): (&Spring, f64), mut state: [f64; 2], dt: f32) -> [f64; 2] {
     let p = &plan[i];
     let before = if i > 0 { plan[i - 1].v1 * plan[i - 1].dir[axis] } else { 0.0 };
     // The corner: the command's speed jumps, the nozzle's does not.
@@ -175,7 +201,7 @@ fn advance(plan: &[Planned], i: usize, axis: usize, spring: &Spring, mut state: 
     for (time, a) in p.phases().into_iter().zip([along, 0.0, -along]) {
         let t = left.min(time);
         if t > 0.0 {
-            state = spring.step(state, a, f64::from(t));
+            state = spring.step(state, a + rub, f64::from(t));
             left -= t;
         }
     }
@@ -191,7 +217,7 @@ mod tests {
 
     fn printer(kind: ShaperType, mistuning: f32) -> Printer {
         let axis = Axis { frequency_hz: 40.0, damping: 0.1 };
-        Printer { x: axis, y: axis, input_shaper: InputShaper { kind, mistuning }, ..Default::default() }
+        Printer { x: axis, y: axis, input_shaper: InputShaper { kind, mistuning }, guide_friction_n: 0.0, ..Default::default() }
     }
 
     /// The largest sideways offset on the second leg of an L, from 3 mm after the corner on.
@@ -229,6 +255,20 @@ mod tests {
             // 200 mm/s at 40 Hz, a little longer for the damping.
             assert!((w[1] - w[0] - 5.0 / 0.99f32.sqrt()).abs() < 0.05, "{crossings:?}");
         }
+    }
+
+    #[test]
+    fn friction_makes_an_axis_trail_and_stick_there() {
+        let p = Printer { guide_friction_n: 2.0, head_mass_g: 500.0, ..printer(ShaperType::None, 0.0) };
+        let log = log(&[[0.0, 0.0], [80.0, 0.0], [80.0, 80.0], [0.0, 80.0]], 50.0, 5_000.0, (JunctionKind::Jerk, 9.0));
+        let plan = plan(&log, &p);
+        let ringing = Ringing::new(&plan, &p, &[]);
+        let at = |i: usize, way: f32| ringing.offset(i, plan[i].time_at(way));
+        // 4000 mm/s² against 40 Hz: 0.063 mm.
+        let lag = 4000.0 / (40.0 * std::f32::consts::TAU).powi(2);
+        assert!((at(0, 60.0)[0] + lag).abs() < 2e-3, "{:?}", at(0, 60.0));
+        assert!((at(1, 60.0)[0] + lag).abs() < 2e-3 && (at(1, 60.0)[1] + lag).abs() < 2e-3, "X does not stay where it stopped");
+        assert!((at(2, 60.0)[0] - lag).abs() < 2e-3, "{:?}", at(2, 60.0));
     }
 
     #[test]
@@ -284,7 +324,7 @@ mod tests {
         for (i, state) in ringing.states.iter().enumerate() {
             for axis in 0..2 {
                 assert!((f64::from(state[axis][0]) - s[axis][0]).abs() < 2e-5, "move {i}");
-                s[axis] = advance(&plan, i, axis, &ringing.springs[0][axis], s[axis], plan[i].time);
+                s[axis] = advance(&plan, [i, axis], (&ringing.springs[0][axis], 0.0), s[axis], plan[i].time);
             }
         }
     }

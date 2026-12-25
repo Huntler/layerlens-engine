@@ -3,11 +3,12 @@
 //! Looks a simulated print over, the way one does with a calliper and a lamp:
 //!
 //! - [`find`] compares the beads the simulation laid with the ones the slicer planned and gathers what is wrong into
-//!   [`Finding`]s: fallen plastic, sagging, lifted corners, strings, gaps, blobs, seams, walls out of place, rough tops.
+//!   [`Finding`]s: fallen plastic, weak layers, a part that comes loose, sagging, lifted corners, strings, gaps, blobs, seams, walls out of place, rough tops.
 //! - [`measure`] takes printed parts that are put together and measures the gap between every two of them, as planned and
 //!   as printed: [`Joint`].
 //! - [`look`] gives every finding a direction it can be seen from.
 //! - [`probe`] measures the one line at a spot.
+//! - [`walls`] says how even the outer walls are.
 //!
 //! It only sees what the simulation knows. Without a simulation the print is the plan, and only the fit has a meaning.
 //! Pure CPU, and the same input always gives the same result.
@@ -17,11 +18,13 @@ mod defects;
 mod fit;
 mod look;
 mod probe;
+mod walls;
 
 pub use defects::{Found, find};
 pub use fit::{DEEPEST, Fit, FitPart, Joint, Patch, Tolerances, Verdict, measure};
 pub use look::{Looks, look, look_again, look_all, sees};
 pub use probe::{Planned, Probe, probe};
+pub use walls::{Walls, walls};
 
 use layerlens_beads::Placement;
 use layerlens_toolpath::Bounds;
@@ -69,10 +72,20 @@ pub enum Kind {
     Fallen,
     /// The part bends up from the bed.
     Lifted,
+    /// The nozzle knocked a part over.
+    Knocked,
+    /// The printer lost steps: everything after it is out of line.
+    Slipped,
+    /// Shrinking pulls layers apart.
+    Cracked,
+    /// Layers that hardly weld to each other.
+    Weak,
     /// Lines hang below where they belong.
     Sag,
     /// A wall is beside its place: ringing, a rounded corner, shrinkage.
     Shift,
+    /// The face of a wall jumps from one layer to the next.
+    Step,
     /// Too little plastic.
     Thin,
     /// Too much plastic.
@@ -81,13 +94,42 @@ pub enum Kind {
     Seam,
     /// A top surface that is not level.
     Rough,
+    /// The nozzle ran into plastic that stood up.
+    Bumped,
+    /// The supports are welded to the part.
+    Fused,
+    /// The whole part is smaller than planned.
+    Shrunk,
     /// Threads across travels.
     Strings,
 }
 
 impl Kind {
     /// All kinds, the ones that ruin a print first.
-    pub const ALL: [Kind; 9] = [Kind::Fallen, Kind::Lifted, Kind::Sag, Kind::Shift, Kind::Thin, Kind::Blob, Kind::Seam, Kind::Rough, Kind::Strings];
+    pub const ALL: [Kind; 17] = [
+        Kind::Fallen,
+        Kind::Lifted,
+        Kind::Knocked,
+        Kind::Slipped,
+        Kind::Cracked,
+        Kind::Weak,
+        Kind::Sag,
+        Kind::Shift,
+        Kind::Step,
+        Kind::Thin,
+        Kind::Blob,
+        Kind::Seam,
+        Kind::Rough,
+        Kind::Bumped,
+        Kind::Fused,
+        Kind::Shrunk,
+        Kind::Strings,
+    ];
+
+    /// It says something about the inside or the whole of the print, so that nothing depends on whether it can be seen.
+    pub(crate) fn within(self) -> bool {
+        matches!(self, Kind::Knocked | Kind::Slipped | Kind::Cracked | Kind::Weak | Kind::Bumped | Kind::Fused | Kind::Shrunk)
+    }
 
     /// Upper-case display label.
     pub fn label(self) -> &'static str {
@@ -96,10 +138,18 @@ impl Kind {
             Kind::Lifted => "LIFTED OFF",
             Kind::Sag => "SAGGING",
             Kind::Shift => "WALL OUT OF PLACE",
+            Kind::Step => "STEP IN WALL",
             Kind::Thin => "TOO LITTLE PLASTIC",
             Kind::Blob => "TOO MUCH PLASTIC",
             Kind::Seam => "SEAM SCAR",
             Kind::Rough => "ROUGH TOP",
+            Kind::Knocked => "KNOCKED OVER",
+            Kind::Slipped => "LAYER SHIFT",
+            Kind::Cracked => "LAYERS SPLIT",
+            Kind::Weak => "WEAK LAYERS",
+            Kind::Bumped => "NOZZLE HITS PART",
+            Kind::Fused => "SUPPORT STICKS",
+            Kind::Shrunk => "SMALLER",
             Kind::Strings => "STRINGS",
         }
     }
@@ -115,10 +165,29 @@ impl Kind {
                 ["The lines hang free, or by an edge only, until they set.", "Add supports, turn the part, or cool more and print this slower."]
             }
             Kind::Shift => ["Vibration after a corner, or shrinkage, moved the line.", "Lower the acceleration, or calibrate the input shaper."],
+            Kind::Step => [
+                "A hole, a floor or a thin part begins or ends here, so the wall shrinks or gives way differently.",
+                "Print the outer wall slower and all layers about equally long.",
+            ],
             Kind::Thin => ["The pressure in the nozzle lagged behind, or the line lies on air.", "Calibrate pressure advance and flow."],
             Kind::Blob => ["More plastic came out than there was room for.", "Calibrate pressure advance and flow."],
             Kind::Seam => ["Every loop starts and ends here.", "Move the seam to a corner or the back, or tune retraction and pressure advance."],
             Kind::Rough => ["Too much plastic had to go up between its neighbours.", "Lower the flow of the top surface, or iron it."],
+            Kind::Knocked => {
+                ["The part is tall and stands on little, and the nozzle pushed it over.", "Add a brim or supports, or lay the part down."]
+            }
+            Kind::Slipped => [
+                "The nozzle hit plastic so hard that the motor lost steps.",
+                "Add supports below steep edges, cool more, or lift the nozzle on travels.",
+            ],
+            Kind::Cracked => ["Shrinking pulls harder than the layers hold on to each other.", "Print hotter, cool less, or warm the chamber."],
+            Kind::Weak => ["The layer below was too cold to weld.", "Print hotter, cool less, or print so that layers take less time."],
+            Kind::Bumped => ["An edge below curled up or stood too high.", "Cool steep overhangs more, print them slower, or add supports."],
+            Kind::Fused => [
+                "The support lies so close and so warm that it welds to the part.",
+                "Raise the Z distance of the supports by a little, or use another material for their top.",
+            ],
+            Kind::Shrunk => ["The plastic shrinks as it cools.", "Set the shrinkage compensation of the slicer to this value."],
             Kind::Strings => ["The nozzle oozed while it crossed a gap.", "Dry the filament, print cooler, or retract more."],
         }
     }
@@ -130,10 +199,18 @@ impl Kind {
             Kind::Lifted => format!("{value:.2} mm up"),
             Kind::Sag => format!("{value:.2} mm low"),
             Kind::Shift => format!("{value:.2} mm aside"),
+            Kind::Step => format!("{value:.3} mm from layer to layer"),
             Kind::Thin => format!("{:.0} % missing", value * 100.0),
             Kind::Blob => format!("{:.0} % too much", value * 100.0),
             Kind::Seam => format!("{:.0} % off", value * 100.0),
             Kind::Rough => format!("{value:.2} mm high"),
+            Kind::Knocked => format!("at {value:.0} mm height"),
+            Kind::Slipped => format!("{value:.1} mm off"),
+            Kind::Cracked => format!("{:.0} % of the strength", value * 100.0),
+            Kind::Weak => format!("{:.0} % of the strength missing", value * 100.0),
+            Kind::Bumped => format!("{value:.2} mm too high"),
+            Kind::Fused => format!("holds by {:.0} % of solid plastic", value * 100.0),
+            Kind::Shrunk => format!("{:.2} % smaller", value * 100.0),
             Kind::Strings => format!("{value:.0} mm of thread"),
         }
     }

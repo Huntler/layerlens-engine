@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::clamp;
 use crate::params;
+use crate::polymer::{self, Polymer};
 
 /// How one filament behaves, in the units the stages use.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,8 +32,11 @@ pub struct MaterialProps {
     pub gloss: f32,
     /// Stiffness, GPa: how little the fresh bead sags under its own weight.
     pub stiffness_gpa: f32,
-    /// How strongly the part curls off the bed as it cools, 1 = PLA.
+    /// How much stress shrinking leaves, 1 = PLA. ABS and ASA: from the lift of ABS cuboids (Ramian et al. 2021, see the tests of
+    /// `stress`); the others are estimated.
     pub warp_tendency: f32,
+    /// How it flows, sets, relaxes and welds.
+    pub polymer: Polymer,
 }
 
 /// PLA: the reference material and the source of the neutral values.
@@ -46,7 +50,8 @@ pub const PLA: MaterialProps = MaterialProps {
     oozing: 1.0,             // estimated (PLA is the neutral case)
     gloss: 1.0,              // estimated (satin PLA)
     stiffness_gpa: 3.5,      // sourced (typical data sheet)
-    warp_tendency: 1.0,      // sourced (PLA is the reference)
+    warp_tendency: 1.0,
+    polymer: polymer::PLA,
 };
 
 /// PETG: pushes late, oozes, and stays shiny.
@@ -60,7 +65,8 @@ pub const PETG: MaterialProps = MaterialProps {
     oozing: 1.4,             // estimated (PETG strings easily)
     gloss: 1.8,              // estimated (glossy by nature)
     stiffness_gpa: 2.0,      // sourced (typical data sheet)
-    warp_tendency: 0.5,      // estimated
+    warp_tendency: 1.0,
+    polymer: polymer::PETG,
 };
 
 /// ABS: the classic warmer.
@@ -74,7 +80,8 @@ pub const ABS: MaterialProps = MaterialProps {
     oozing: 1.0,             // estimated
     gloss: 1.1,              // estimated (satin, often vapour-smoothed)
     stiffness_gpa: 2.3,      // sourced (typical data sheet)
-    warp_tendency: 2.5,      // estimated (worst of the common filaments)
+    warp_tendency: 2.3,
+    polymer: polymer::ABS,
 };
 
 /// ASA: ABS for outdoors, warps about as much.
@@ -88,7 +95,8 @@ pub const ASA: MaterialProps = MaterialProps {
     oozing: 1.0,             // estimated
     gloss: 1.1,              // estimated
     stiffness_gpa: 2.2,      // sourced (typical data sheet)
-    warp_tendency: 2.2,      // estimated
+    warp_tendency: 2.3,
+    polymer: polymer::ASA,
 };
 
 /// TPU: soft, so it hardly sags, hardly warps, but pushes very late and oozes.
@@ -102,7 +110,53 @@ pub const TPU: MaterialProps = MaterialProps {
     oozing: 1.3,             // estimated (flexibles are slow and stringy)
     gloss: 0.8,              // estimated (matte, slightly rough surface)
     stiffness_gpa: 0.05,     // sourced (typical data sheet, Shore 95A)
-    warp_tendency: 0.1,      // estimated (soft, it just follows the bed)
+    warp_tendency: 1.0,
+    polymer: polymer::TPU,
+};
+
+/// Polycarbonate: hot, stiff, and warps as much as ABS.
+pub const PC: MaterialProps = MaterialProps {
+    density_g_cm3: 1.20,     // sourced (typical data sheet)
+    heat_capacity_j_gk: 1.6, // between the solid's 1.2 and the melt's 1.92 (Polymers 2023, 15, 3147)
+    expansion_per_k: 68e-6,  // sourced (typical data sheet)
+    set_temp_c: 140.0,       // sourced (Polymers 2023, 15, 3147)
+    nozzle_c: 270.0,         // sourced (typical data sheet)
+    pressure_lag: 1.0,       // estimated
+    oozing: 0.8,             // estimated
+    gloss: 1.4,              // estimated
+    stiffness_gpa: 2.3,      // sourced (typical data sheet)
+    warp_tendency: 1.0,
+    polymer: polymer::PC,
+};
+
+/// Nylon: crystallises, shrinks and oozes.
+pub const PA: MaterialProps = MaterialProps {
+    density_g_cm3: 1.12,     // sourced (typical data sheet)
+    heat_capacity_j_gk: 1.9, // sourced (typical data sheet)
+    expansion_per_k: 90e-6,  // sourced (typical data sheet)
+    set_temp_c: 60.0,        // sourced (typical data sheet)
+    nozzle_c: 260.0,         // sourced (typical data sheet)
+    pressure_lag: 1.2,       // estimated
+    oozing: 1.5,             // estimated
+    gloss: 1.2,              // estimated
+    stiffness_gpa: 1.8,      // sourced (typical data sheet)
+    warp_tendency: 1.0,
+    polymer: polymer::PA,
+};
+
+/// Polypropylene: light, soft, and lets go of nearly every plate.
+pub const PP: MaterialProps = MaterialProps {
+    density_g_cm3: 0.90,     // sourced (typical data sheet)
+    heat_capacity_j_gk: 1.9, // sourced (typical data sheet)
+    expansion_per_k: 110e-6, // sourced (typical data sheet)
+    set_temp_c: 80.0,        // where it is solid enough: it has no glass above room temperature (estimated)
+    nozzle_c: 230.0,         // sourced (typical data sheet)
+    pressure_lag: 1.2,       // estimated
+    oozing: 1.3,             // estimated
+    gloss: 1.1,              // estimated
+    stiffness_gpa: 1.2,      // sourced (typical data sheet)
+    warp_tendency: 1.0,
+    polymer: polymer::PP,
 };
 
 /// Anything not recognised: a PLA-like middle ground.
@@ -116,22 +170,59 @@ pub const GENERIC: MaterialProps = MaterialProps {
     oozing: 1.1,             // estimated
     gloss: 1.1,              // estimated
     stiffness_gpa: 2.0,      // estimated
-    warp_tendency: 1.0,      // estimated
+    warp_tendency: 1.0,
+    polymer: polymer::GENERIC,
 };
 
 /// The built-in materials, in the order they are offered.
-pub const BUILTIN: [(&str, MaterialProps); 5] = [("PLA", PLA), ("PETG", PETG), ("ABS", ABS), ("ASA", ASA), ("TPU", TPU)];
+pub const BUILTIN: [(&str, MaterialProps); 8] =
+    [("PLA", PLA), ("PETG", PETG), ("ABS", ABS), ("ASA", ASA), ("TPU", TPU), ("PC", PC), ("PA", PA), ("PP", PP)];
 
-/// The properties of a filament by name, matched loosely: "PLA-CF", "PLA Silk", "PET-G" and "ABS-GF" all find their
-/// base material. Unknown names give [`GENERIC`].
+/// The properties of a filament by name, matched loosely: "PLA-CF", "PLA Silk", "PET-G" and "Nylon" all find their base
+/// material, and what is mixed in changes it. Unknown names give [`GENERIC`].
 pub fn for_kind(kind: &str) -> MaterialProps {
     let name = normalise(kind);
-    for (key, props) in BUILTIN {
-        if name.starts_with(key) {
-            return props;
-        }
+    let names = [("PET", PETG), ("NYLON", PA)].into_iter().chain(BUILTIN);
+    // The longest name that fits: "PETG" before "PET", "PAHT" is nylon, "PLA" is not "PA".
+    let found = names.filter(|(key, _)| name.starts_with(key)).max_by_key(|(key, _)| key.len());
+    let props = found.map_or(GENERIC, |f| f.1);
+    mixed(&name[found.map_or(0, |f| f.0.len()).min(name.len())..], props)
+}
+
+/// What is mixed into a filament (all estimated from data sheets of filled filaments): short fibres make it stiffer along
+/// the line, let it shrink less and make it dull, silk is glossy and bonds worse, foam is light and thick, wood is soft and dull.
+fn mixed(rest: &str, p: MaterialProps) -> MaterialProps {
+    let has = |words: &[&str]| words.iter().any(|w| rest.contains(w));
+    if has(&["CF", "GF", "CARBON", "GLASS"]) {
+        let carbon = has(&["CF", "CARBON"]);
+        let polymer =
+            Polymer { fibres: if carbon { 2.5 } else { 1.8 }, d1_pa_s: 1.5 * p.polymer.d1_pa_s, conducts: 1.5 * p.polymer.conducts, ..p.polymer };
+        return MaterialProps {
+            density_g_cm3: p.density_g_cm3 * if carbon { 1.03 } else { 1.08 },
+            expansion_per_k: 0.45 * p.expansion_per_k,
+            stiffness_gpa: 1.4 * p.stiffness_gpa,
+            gloss: 0.45,
+            warp_tendency: 0.5 * p.warp_tendency,
+            polymer,
+            ..p
+        };
     }
-    GENERIC
+    if has(&["SILK"]) {
+        return MaterialProps { gloss: 1.9, oozing: 1.2 * p.oozing, polymer: Polymer { tau_pa: 0.8 * p.polymer.tau_pa, ..p.polymer }, ..p };
+    }
+    if has(&["WOOD"]) {
+        return MaterialProps {
+            density_g_cm3: 0.95 * p.density_g_cm3,
+            gloss: 0.4,
+            stiffness_gpa: 0.7 * p.stiffness_gpa,
+            oozing: 1.4 * p.oozing,
+            ..p
+        };
+    }
+    if has(&["AERO", "LW", "FOAM"]) {
+        return MaterialProps { density_g_cm3: 0.6 * p.density_g_cm3, gloss: 0.4, stiffness_gpa: 0.4 * p.stiffness_gpa, oozing: 2.0 * p.oozing, ..p };
+    }
+    p
 }
 
 /// The name for matching: upper case, letters and digits only.
@@ -233,6 +324,7 @@ impl MaterialOverride {
             gloss: pick(self.gloss, base.gloss),
             stiffness_gpa: pick(self.stiffness_gpa, base.stiffness_gpa),
             warp_tendency: pick(self.warp_tendency, base.warp_tendency),
+            polymer: base.polymer,
         }
     }
 }
@@ -243,18 +335,24 @@ mod tests {
 
     #[test]
     fn kinds_match_loosely() {
-        for kind in ["PLA", "PLA-CF", "pla silk", "PLA +"] {
+        for kind in ["PLA", "PLA Basic", "PLA +"] {
             assert_eq!(for_kind(kind), PLA, "{kind}");
         }
         for kind in ["PETG", "PET-G", "PETG HF"] {
             assert_eq!(for_kind(kind), PETG, "{kind}");
         }
-        for kind in ["ABS", "ABS-GF", "abs "] {
+        for kind in ["ABS", "abs "] {
             assert_eq!(for_kind(kind), ABS, "{kind}");
         }
         assert_eq!(for_kind("ASA"), ASA);
         assert_eq!(for_kind("TPU 95A"), TPU);
-        assert_eq!(for_kind("Nylon"), GENERIC);
+        assert_eq!(for_kind("Nylon"), PA);
+        assert_eq!(for_kind("PAHT").set_temp_c, PA.set_temp_c);
+        assert_eq!(for_kind("PC Blend"), PC);
+        let carbon = for_kind("PLA-CF");
+        assert!(carbon.stiffness_gpa > PLA.stiffness_gpa && carbon.expansion_per_k < PLA.expansion_per_k && carbon.set_temp_c == PLA.set_temp_c);
+        assert!(for_kind("PLA Silk").gloss > PLA.gloss);
+        assert_eq!(for_kind("PVA"), GENERIC);
         assert_eq!(for_kind(""), GENERIC);
     }
 

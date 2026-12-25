@@ -17,7 +17,7 @@ mod trace;
 use layerlens_toolpath::{Bounds, Feature};
 use rayon::prelude::*;
 
-pub use bvh::{BuildOptions, Bvh, GpuNode, Group, assemble, build, build_group};
+pub use bvh::{BuildOptions, Bvh, GpuNode, Group, assemble, build, build_group, top_tree};
 pub use near::near;
 pub use nominal::{join, nominal};
 pub use part::{Part, Placement};
@@ -73,6 +73,48 @@ pub struct BeadPrint {
     pub layers: Vec<[f32; 2]>,
     /// Per layer: estimated print time in seconds.
     pub layer_time: Vec<f32>,
+    /// Per layer: how well it is welded to the one below, 0 to 1; empty where nobody knows, as for a plan.
+    pub bonds: Vec<f32>,
+    /// What went wrong that the beads alone do not show; empty for a plan.
+    pub notes: Vec<Note>,
+}
+
+/// Something a simulation noticed about a print.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    /// What.
+    pub kind: NoteKind,
+    /// Where, mm.
+    pub at: [f32; 3],
+    /// First and last layer.
+    pub layers: [u32; 2],
+    /// How much; its kind says of what.
+    pub value: f32,
+}
+
+/// What a [`Note`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NoteKind {
+    /// Layers that hardly weld to each other; the value is the strength of the seam that is missing, 0 to 1.
+    Weak,
+    /// The shrinking pulls layers apart; the value is the pull as a share of what the seam holds.
+    Crack,
+    /// The part comes off the bed; the value is the share of its contact.
+    Loose,
+    /// The nozzle knocks a part over; the value is the height at which it does, mm.
+    Knocked,
+    /// The nozzle runs into plastic that stands up; the value is by how much, mm.
+    Bump,
+    /// The part is smaller all over, about a middle; the value is by what share.
+    Shrunk,
+    /// The motor loses steps and everything after it is out of line; the value is by how much, mm.
+    Slip,
+    /// The part and its supports hold on to each other; the value is how firmly, as a share of solid plastic.
+    Support,
+    /// The print is so large that heat was followed in larger cells than asked for; the value is their size, mm.
+    CoarseHeat,
+    /// The print is so large that stress was solved in larger cells than usual; the value is their size, mm.
+    CoarseStress,
 }
 
 impl BeadPrint {
@@ -109,6 +151,10 @@ impl BeadPrint {
             bead.a = [a[0], a[1], bead.a[2]];
             bead.b = [b[0], b[1], bead.b[2]];
         });
+        for note in &mut self.notes {
+            let p = rot([note.at[0], note.at[1]]);
+            note.at = [p[0], p[1], note.at[2]];
+        }
     }
 }
 
@@ -142,6 +188,12 @@ impl BeadPrint {
                 }
             }
             parts.iter_mut().for_each(|p| p.layer_starts.push(p.beads.len() as u32));
+        }
+        for note in &self.notes {
+            let inside = |i: &usize| (0..2).all(|k| note.at[k] >= boxes[*i].min[k] - MARGIN && note.at[k] <= boxes[*i].max[k] + MARGIN);
+            if let Some(i) = order.iter().find(|i| inside(i)) {
+                parts[*i].notes.push(*note);
+            }
         }
         parts
     }
@@ -390,7 +442,8 @@ mod tests {
             bead(60.0, 1, wall, 0), // in no box
             bead(30.0, 1, wall, 0),
         ];
-        let print = BeadPrint { beads, layer_starts: vec![0, 5, 8], layers: vec![[0.2, 0.2], [0.4, 0.2]], layer_time: vec![1.0; 2] };
+        let print =
+            BeadPrint { beads, layer_starts: vec![0, 5, 8], layers: vec![[0.2, 0.2], [0.4, 0.2]], layer_time: vec![1.0; 2], ..Default::default() };
         let square = |x0: f32, x1: f32| Bounds { min: [x0, 0.0, 0.0], max: [x1, 10.0, 1.0] };
         let parts = print.split(&[square(0.0, 20.0), square(4.0, 8.0), square(28.0, 35.0), Bounds::EMPTY]);
         let counts: Vec<[usize; 2]> = parts.iter().map(|p| [p.layer(0).len(), p.layer(1).len()]).collect();

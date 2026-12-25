@@ -2,15 +2,15 @@
 //!
 //! The pressure in the nozzle follows the feeder late: `K·dQ/dt + Q = Qc`, with `K` what pressure advance leaves over.
 //! Integrated, the plastic that is missing or left over between two moments is exactly `K·ΔQ`: thin starts, thick
-//! corners, and nothing lost. The drive gear's eccentricity and the filament's diameter follow the fed length. The nozzle
-//! melts only so much: fast, cold or in cold air the melt stays stiff and the gear slips.
+//! corners, and nothing lost. The drive gear's eccentricity and the filament's diameter follow the fed length. Against a
+//! high pressure ([`nozzle`](crate::nozzle)) the gear slips.
 
 use layerlens_toolpath::{Motion, move_flags};
 
 use crate::config::SimConfig;
 use crate::heat::Air;
 use crate::materials::{GENERIC, MaterialProps};
-use crate::melt::viscosity;
+use crate::nozzle::{Channels, Hotend, Stay};
 use crate::plan::Planned;
 use crate::rng;
 
@@ -19,19 +19,17 @@ const DRIFT: u64 = 0xF10A;
 /// Tag of the soft filament's jams, and how much filament passes between them, mm (estimated).
 const JAMS: u64 = 0xF1AB;
 const JAM_MM: f64 = 5.0;
+/// Distance of the teeth of a drive gear, mm (typical).
+const TOOTH_MM: f64 = 0.7;
+/// Tag of the steam in wet filament, how much filament passes between two bubbles, mm, and how much they take or add at most
+/// (estimated).
+const STEAM: u64 = 0xF1B0;
+const BUBBLE_MM: f64 = 0.35;
+const BUBBLES: f32 = 0.45;
 /// The diameter drifts over about this much filament, mm (estimated).
 const DRIFT_MM: f64 = 400.0;
 /// Cross-section of 1.75 mm filament, mm².
 pub(crate) const FILAMENT: f32 = 2.405;
-/// What a hot end melts when the file does not say, mm³/s (typical).
-const MELTS: f32 = 15.0;
-/// At that flow the melt leaves the nozzle colder by this share of what separates the nozzle from the air (estimated).
-const CORE: f32 = 0.1;
-/// The melt thins as it is sheared: the pressure rises with this power of the viscosity (typical).
-const SHEAR: f32 = 0.4;
-/// Up to this share of the load at full flow the gear does not slip; at full flow it loses that much (estimated).
-const LIGHT: f32 = 0.4;
-const SLIP: f32 = 0.03;
 /// In air this close below the softening temperature the filament gets soft before the nozzle, K, and what that costs at
 /// most (estimated).
 const CREEP_K: f32 = 10.0;
@@ -49,15 +47,6 @@ pub(crate) struct Flow<'a> {
     /// Per move: share of the flow that slips, and what filament gone soft early costs at most.
     lost: Vec<[f32; 2]>,
     cfg: &'a SimConfig,
-}
-
-/// Share of the flow that the gear loses when `flow` mm³/s are asked of a hot end that melts `most`.
-fn slip(flow: f32, most: f32, nozzle: f32, air_c: f32, material: &MaterialProps) -> f32 {
-    let full = flow / most;
-    let melt = nozzle - CORE * (nozzle - air_c) * full;
-    let usual = material.nozzle_c - CORE * (material.nozzle_c - 25.0);
-    let load = full * 10f32.powf(SHEAR * (viscosity(material, melt) - viscosity(material, usual)));
-    SLIP * ((load - LIGHT) / (1.0 - LIGHT)).max(0.0).powi(2)
 }
 
 /// The real flow `t` seconds on, when the wanted flow runs from `from` with the constant `slope`.
@@ -84,9 +73,11 @@ fn within(p: &Planned, [mut flow, per_mm, lag]: [f32; 3], dt: f32) -> f32 {
 }
 
 impl<'a> Flow<'a> {
-    /// Follows the pressure through the whole plan. `melts`: what the hot end melts, mm³/s, if it is known.
-    pub fn new(motion: &Motion, plan: &'a [Planned], cfg: &'a SimConfig, materials: &[MaterialProps], air: &Air, melts: Option<f32>) -> Self {
-        let melts = melts.unwrap_or(MELTS);
+    /// Follows the pressure through the whole plan.
+    pub fn new(motion: &Motion, plan: &'a [Planned], cfg: &'a SimConfig, materials: &[MaterialProps], air: &Air, hotend: &Hotend) -> Self {
+        let mut channels = Channels::default();
+        let usual = 0.5 * hotend.melts;
+        let mut stay = Stay::at(usual, hotend.volume);
         let mut start = Vec::with_capacity(plan.len());
         let mut fed = Vec::with_capacity(plan.len());
         let mut lost = Vec::with_capacity(plan.len());
@@ -103,7 +94,13 @@ impl<'a> Flow<'a> {
             let per_mm = if p.len > 0.0 && moved { m.e.max(0.0) / p.len } else { 0.0 };
             start.push([flow, per_mm, lag]);
             fed.push(sum);
-            let slips = if per_mm > 0.0 { slip(p.vc * per_mm * FILAMENT, melts, nozzle, air.air_c, material) } else { 0.0 };
+            let slips = if per_mm > 0.0 {
+                let key = (m.state, state.map_or(0, |s| s.tool));
+                hotend.slips(channels.get(hotend, key, material, [nozzle, air.air_c], [usual, stay.mean()]).at(p.vc * per_mm * FILAMENT))
+            } else {
+                0.0
+            };
+            stay.pass(per_mm * p.len * FILAMENT, p.time);
             lost.push([slips, CREEP * 0.5 * ((air.air_c - material.set_temp_c) / CREEP_K + 1.0).clamp(0.0, 2.0)]);
             flow = within(p, [flow, per_mm, lag], p.time);
             if moved {
@@ -149,7 +146,11 @@ impl<'a> Flow<'a> {
         let drift = printer.filament_drift * (2.0 * rng::noise1(self.cfg.seed, DRIFT, fed / DRIFT_MM) - 1.0);
         let [slips, creep] = self.lost[i];
         let creep = if creep > 0.0 { creep * rng::noise1(self.cfg.seed, JAMS, fed / JAM_MM) } else { 0.0 };
-        more + feeder + drift - slips - creep
+        let teeth = printer.gear_ripple * ((fed / TOOTH_MM).fract() as f32 * std::f32::consts::TAU).sin();
+        // Steam pushes plastic out and then leaves a gap.
+        let wet = printer.filament_wetness;
+        let steam = if wet > 0.0 { BUBBLES * wet * (2.0 * rng::noise1(self.cfg.seed, STEAM, fed / BUBBLE_MM) - 1.0) } else { 0.0 };
+        more + feeder + drift + teeth + steam - slips - creep
     }
 
     /// Filament still under pressure at the end of move `i`, mm: what can ooze on the way to the next line.
@@ -166,17 +167,8 @@ mod tests {
     use crate::materials::PLA;
     use crate::plan::{plan, tests::log};
 
+    const HOTEND: Hotend = Hotend { bore: 0.4, melts: 60.0, volume: 80.0, tube: 0.0 };
     const AIR: Air = Air { bed_c: 60.0, air_c: 25.0, nozzle_c: None };
-
-    #[test]
-    fn a_cold_nozzle_or_cold_air_costs_plastic_at_speed() {
-        let at = |flow, nozzle, air| slip(flow, 21.0, nozzle, air, &PLA);
-        assert_eq!(at(5.0, 215.0, 25.0), 0.0);
-        assert!((at(21.0, 215.0, 25.0) - SLIP).abs() < 1e-4);
-        assert!(at(21.0, 185.0, 25.0) > 0.08, "{}", at(21.0, 185.0, 25.0));
-        assert!(at(21.0, 235.0, 25.0) < at(21.0, 215.0, 25.0));
-        assert!(at(21.0, 215.0, -10.0) > at(21.0, 215.0, 50.0));
-    }
 
     #[test]
     fn a_hot_chamber_jams_pla() {
@@ -185,7 +177,7 @@ mod tests {
         motion.moves[0].e = 60.0;
         let plan = plan(&motion, &cfg.printer);
         let least = |air_c| {
-            let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &Air { air_c, ..AIR }, None);
+            let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &Air { air_c, ..AIR }, &HOTEND);
             (0..400).map(|k| flow.share(0, 5.0 + k as f32 * 4.9, 0.4)).fold(1.0, f32::min)
         };
         assert_eq!(least(45.0), 1.0);
@@ -197,6 +189,7 @@ mod tests {
         cfg.printer.pressure_advance_error_s = lag;
         cfg.printer.feeder_eccentricity = 0.0;
         cfg.printer.filament_drift = 0.0;
+        cfg.printer.gear_ripple = 0.0;
         cfg
     }
 
@@ -205,7 +198,7 @@ mod tests {
         let cfg = config(0.002);
         let motion = log(&[[0.0, 0.0], [60.0, 0.0]], 100.0, 2000.0, (JunctionKind::Jerk, 9.0));
         let plan = plan(&motion, &cfg.printer);
-        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, Some(500.0));
+        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, &HOTEND);
         assert!(flow.share(0, 1.0, 0.4) < 0.97);
         assert!((flow.share(0, 30.0, 0.4) - 1.0).abs() < 1e-3);
         assert!(flow.share(0, 59.0, 0.4) > 1.03);
@@ -216,7 +209,7 @@ mod tests {
         let cfg = config(0.0005);
         let motion = log(&[[0.0, 0.0], [40.0, 0.0], [40.0, 40.0]], 80.0, 1000.0, (JunctionKind::Jerk, 9.0));
         let plan = plan(&motion, &cfg.printer);
-        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, Some(500.0));
+        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, &HOTEND);
         // Windows side by side over both moves, plus what is still in the nozzle.
         let mut out = 0.0f64;
         for i in 0..2 {
@@ -233,7 +226,7 @@ mod tests {
         let cfg = config(0.0);
         let motion = log(&[[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]], 100.0, 2000.0, (JunctionKind::Jerk, 9.0));
         let plan = plan(&motion, &cfg.printer);
-        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, Some(500.0));
+        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, &HOTEND);
         assert!((0..50).all(|k| flow.share(1, k as f32 * 0.1, 0.4) == 1.0));
     }
 
@@ -248,7 +241,7 @@ mod tests {
                 motion.moves[i].e = e;
             }
             let plan = plan(&motion, &cfg.printer);
-            Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, Some(500.0)).share(4, 0.2, 0.4)
+            Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, &HOTEND).share(4, 0.2, 0.4)
         };
         assert!(start(0.8) > start(0.0) + 0.02, "{} {}", start(0.8), start(0.0));
     }
@@ -261,7 +254,7 @@ mod tests {
         // 1 mm of filament over 100 mm of way: two turns.
         let motion = log(&[[0.0, 0.0], [100.0, 0.0]], 100.0, 2000.0, (JunctionKind::Jerk, 9.0));
         let plan = plan(&motion, &cfg.printer);
-        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, Some(500.0));
+        let flow = Flow::new(&motion, &plan, &cfg, &[PLA], &AIR, &HOTEND);
         assert!((flow.share(0, 12.5, 0.4) - 1.02).abs() < 1e-4);
         assert!((flow.share(0, 62.5, 0.4) - 1.02).abs() < 1e-4);
         assert!((flow.share(0, 37.5, 0.4) - 0.98).abs() < 1e-4);

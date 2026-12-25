@@ -5,6 +5,21 @@ use layerlens_beads::{Bead, STRING, nominal};
 use layerlens_gcode::{Cancel, Feature, Options, read_path};
 use layerlens_simulate::{config::SimConfig, simulate};
 
+/// Prints what the stages log about their time.
+struct Tell;
+
+impl log::Log for Tell {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.target().starts_with("layerlens_simulate")
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            println!("{}", r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 /// The 1 %, 50 % and 99 % values.
 fn spread(mut v: Vec<f32>) -> String {
     v.sort_by(f32::total_cmp);
@@ -13,6 +28,8 @@ fn spread(mut v: Vec<f32>) -> String {
 }
 
 fn main() {
+    log::set_logger(&Tell).expect("the only logger");
+    log::set_max_level(log::LevelFilter::Debug);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cfg = args.get(1).map_or_else(SimConfig::default, |f| {
         let (cfg, warnings) = SimConfig::from_json(&std::fs::read_to_string(f).expect("read the config")).expect("config");
@@ -22,8 +39,8 @@ fn main() {
     let paths = read_path(&args[0], &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("read the print");
     let plain = nominal(&paths);
     let start = Instant::now();
-    let stage = |_: &str, done: f32| println!("{:>6.0} ms  {:>3.0} %", start.elapsed().as_secs_f64() * 1e3, done * 100.0);
-    let print = simulate(&paths, &cfg, &stage, &Cancel::new()).expect("simulate");
+    let print = simulate(&paths, &cfg, &(), &Cancel::new()).expect("simulate");
+    println!("took {:.2} s", start.elapsed().as_secs_f64());
     println!("beads {} -> {}", plain.beads.len(), print.beads.len());
     let volume = |beads: &[Bead]| {
         let one = |b: &Bead| {
@@ -45,6 +62,9 @@ fn main() {
             of(&|b| b.a[2] - (print.layers[b.layer as usize][0] - print.layers[b.layer as usize][1] * 0.5)),
             of(&|b| f32::from(b.gloss))
         );
+    }
+    for n in &print.notes {
+        println!("{:?} {:.2} at {:.1?}, layers {:?}", n.kind, n.value, n.at, n.layers);
     }
     println!("finite: {}", print.beads.iter().all(|b| b.a.iter().chain(&b.b).chain(&b.width).chain(&b.height).all(|x| x.is_finite())));
 }

@@ -2,38 +2,20 @@
 
 use crate::materials::MaterialProps;
 
-/// Viscosity of the melt at the material's own nozzle temperature and at the one where it sets, Pa·s as a power of ten,
-/// and the WLF constant in between, K (universal value; the two ends are typical for printing plastics).
-const THIN: f32 = 3.0;
-const THICK: f32 = 12.0;
-const WLF: f32 = 51.6;
-/// From here on, as a power of ten, a strand no longer bends under its own weight while it cools.
-const FREEZES: f32 = 6.5;
 /// Heat a 0.4 mm wire loses to still air, and on top of it to the part fan at full speed, W/(m²·K) (Churchill-Bernstein
 /// for a cylinder in air of about 3 m/s).
 const WIRE: [f32; 2] = [45.0, 255.0];
-/// How hard the melt springs back, Pa: with the viscosity it says how soon a bend stays (typical rubbery plateau).
-const SPRING: f32 = 3e5;
-/// The way from the rubbery to the solid state on cooling, K above the setting temperature (typical).
-const GLASSY: f32 = 20.0;
 /// How much a PLA line flows before it sets, at 215 °C with the fan in 25 °C air, 1/Pa: the neutral case.
-const USUAL: f32 = 9.95e-5;
+const USUAL: f32 = 2.929e-5;
 
-/// Fall of the viscosity with the temperature (WLF), fitted to [`THIN`] and [`THICK`].
-fn slope(material: &MaterialProps) -> f32 {
-    let range = (material.nozzle_c - material.set_temp_c).max(1.0);
-    (THICK - THIN) * (WLF + range) / range
-}
-
-/// Viscosity at a temperature, Pa·s as a power of ten.
+/// Viscosity at rest, Pa·s as a power of ten.
 pub(crate) fn viscosity(material: &MaterialProps, temp: f32) -> f32 {
-    let above = (temp - material.set_temp_c).max(0.0);
-    THICK - slope(material) * above / (WLF + above)
+    material.polymer.rest(temp, material.set_temp_c)
 }
 
 /// How much easier the melt runs at this nozzle temperature than at the material's usual one.
 pub(crate) fn runs(material: &MaterialProps, nozzle: f32) -> f32 {
-    10f32.powf(THIN - viscosity(material, nozzle))
+    10f32.powf(viscosity(material, material.nozzle_c) - viscosity(material, nozzle))
 }
 
 /// How hot plastic gets stiff in the air.
@@ -44,16 +26,11 @@ pub(crate) struct Melt {
     /// Cooling time, s.
     tau: f32,
     material: MaterialProps,
-    /// Age at which it is frozen, s.
-    pub frozen: f32,
 }
 
 impl Melt {
     pub fn new(material: &MaterialProps, nozzle: f32, base: f32, tau: f32) -> Self {
-        // Where the viscosity reaches `FREEZES`, and how long the way there takes.
-        let above = (THICK - FREEZES) * WLF / (slope(material) - (THICK - FREEZES));
-        let frozen = tau * ((nozzle - base) / (material.set_temp_c + above - base)).max(1.0).ln();
-        Melt { nozzle, base, tau, material: *material, frozen }
+        Melt { nozzle, base, tau, material: *material }
     }
 
     /// A strand `d` mm thick with air of `air_c` all around: it loses heat much faster than a line on the part.
@@ -65,32 +42,6 @@ impl Melt {
 
     fn temp(&self, age: f32) -> f32 {
         self.base + (self.nozzle - self.base) * (-age / self.tau).exp()
-    }
-
-    /// How long a bend takes to become the new shape at this age, s.
-    pub fn forgets(&self, age: f32) -> f32 {
-        3.0 * 10f32.powf(viscosity(&self.material, self.temp(age))) / SPRING
-    }
-
-    /// How hard it springs back at this age, Pa: like rubber while it can still flow, and like the solid once it has set.
-    pub fn springs(&self, age: f32) -> f32 {
-        let above = (self.temp(age) - self.material.set_temp_c) / GLASSY;
-        if above >= 1.0 {
-            return SPRING;
-        }
-        let solid = (self.material.stiffness_gpa * 1e9).max(SPRING);
-        SPRING * (solid / SPRING).powf(1.0 - above.max(0.0))
-    }
-
-    pub fn density(&self) -> f32 {
-        self.material.density_g_cm3
-    }
-
-    /// How fast the melt at the nozzle is drawn out by the weight of `long` mm of strand as thick as itself, 1/s: three times
-    /// the viscosity resists being drawn.
-    pub fn creeps(&self, long: f32) -> f32 {
-        let pull = self.material.density_g_cm3 * 9.81 * long;
-        pull / (3.0 * 10f32.powf(viscosity(&self.material, self.nozzle)))
     }
 
     /// How far it sinks before it sets, 1 in the neutral case. A thread that only its own flow resists sinks by

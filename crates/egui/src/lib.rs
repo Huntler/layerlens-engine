@@ -32,6 +32,12 @@ const BUSY_BUDGET_MS: f32 = 6.0;
 /// How long after the last input (seconds) refining goes back to whole samples, which converge faster.
 const BUSY_FOR: f64 = 0.3;
 
+/// A picture that gives way to the next one waits until that has so many samples, but at most so long, and then fades for so
+/// long, in seconds.
+const GOOD: u32 = 16;
+const WAITS: f64 = 1.5;
+const FADES: f64 = 0.7;
+
 /// Appearance of the widget.
 #[derive(Clone, Debug)]
 pub struct ViewStyle {
@@ -94,6 +100,8 @@ pub struct SceneView {
     shown: Option<(u64, u64, Light)>,
     /// When the user last did anything in the window (egui time in seconds).
     last_input: Option<f64>,
+    /// The picture that gives way to the next one, since when, and since when it fades.
+    before: Option<(egui::TextureId, Option<f64>, Option<f64>)>,
 }
 
 mod wgpu_ptr {
@@ -118,6 +126,7 @@ impl SceneView {
             last_status: None,
             shown: None,
             last_input: None,
+            before: None,
         }
     }
 
@@ -136,6 +145,37 @@ impl SceneView {
         if let Some(v) = self.viewport.as_mut() {
             v.restart();
         }
+    }
+
+    /// What is on the screen stays until the next picture is good enough, and then fades into it. For a scene that takes the
+    /// place of one that looks almost the same.
+    pub fn blend(&mut self) {
+        let Some((id, _)) = self.texture.take() else { return };
+        self.viewport = None;
+        self.end_blend();
+        self.before = Some((id, None, None));
+    }
+
+    fn end_blend(&mut self) {
+        if let Some((id, ..)) = self.before.take() {
+            self.rs.renderer.write().free_texture(&id);
+        }
+    }
+
+    /// How much of the picture before is still seen, 0 to 1.
+    fn blends(&mut self, time: f64, moving: bool, status: &render::Status) -> f32 {
+        let Some((_, begun, fades)) = &mut self.before else { return 0.0 };
+        let begun = *begun.get_or_insert(time);
+        if status.done || status.samples >= GOOD || time - begun > WAITS {
+            fades.get_or_insert(time);
+        }
+        let left = fades.map_or(1.0, |f| 1.0 - (time - f) / FADES);
+        // It shows the old camera.
+        if moving || left <= 0.0 {
+            self.end_blend();
+            return 0.0;
+        }
+        left as f32
     }
 
     /// Shows the scene in the available space.
@@ -229,7 +269,8 @@ impl SceneView {
         // A slider in the host that changes the scene or the light is movement too: show the quick preview.
         let shown = (scene.id(), scene.version(), *light);
         let edited = self.shown.replace(shown).is_some_and(|last| last != shown);
-        let moving = response.dragged() || changed || edited;
+        let turned = response.dragged() || changed;
+        let moving = turned || edited;
         let (time, input) = ui.input(|i| (i.time, !i.events.is_empty()));
         if input {
             self.last_input = Some(time);
@@ -265,6 +306,11 @@ impl SceneView {
         painter.rect_filled(rect, 0.0, self.style.background);
         if let Some((id, _)) = self.texture {
             painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        let left = self.blends(time, turned, &status);
+        if let Some((id, ..)) = self.before {
+            painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(left));
+            ui.ctx().request_repaint();
         }
         // Overlays.
         let pad = 12.0;

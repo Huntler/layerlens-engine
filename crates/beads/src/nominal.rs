@@ -33,6 +33,8 @@ pub fn nominal(paths: &Toolpaths) -> BeadPrint {
         layer_starts,
         layers: paths.layers.iter().map(|l| [l.z_top, l.height]).collect(),
         layer_time: paths.layers.iter().map(|l| l.time_s).collect(),
+        bonds: Vec::new(),
+        notes: Vec::new(),
     }
 }
 

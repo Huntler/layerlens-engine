@@ -51,6 +51,7 @@ const SLOTS_XYZEJ: u8 = SLOTS_XYZE | (1 << PJ);
 pub(crate) const NO_TOOL: u8 = 255;
 /// Klipper machine setting, whole word, case-insensitive.
 const VEL_LIMIT_WORD: &[u8] = b"SET_VELOCITY_LIMIT";
+const ADVANCE_WORD: &[u8] = b"SET_PRESSURE_ADVANCE";
 
 impl Params {
     pub fn has(&self, i: usize) -> bool {
@@ -108,6 +109,11 @@ pub(crate) enum Cmd {
     VelLimit(VelLimit),
     /// M106/M107: the part cooling fan, 0…1 (M107 = off).
     Fan(f32),
+    /// M106 P2 (the big fan at the side) and P3 (the chamber's fan), 0…1.
+    SideFan(f32),
+    ChamberFan(f32),
+    /// M900 K or Klipper's SET_PRESSURE_ADVANCE: pressure advance, s.
+    Advance(f32),
     /// M104/M109: nozzle temperature in °C; the tool, or `NO_TOOL` when T was absent.
     NozzleTemp(f32, u8),
     /// M140/M190: bed temperature in °C.
@@ -364,6 +370,14 @@ fn lex_code(code: &[u8], out: &mut ChunkOut, motion_log: bool) {
         }
         return;
     }
+    if is_whole_word(code, ADVANCE_WORD) {
+        if motion_log {
+            let value = |t: &[u8]| t.get(8..).filter(|_| t[..8].eq_ignore_ascii_case(b"ADVANCE=")).and_then(parse_num);
+            let set = code.split(|b| b.is_ascii_whitespace()).filter(|t| t.len() > 8).find_map(value);
+            out.cmds.extend(set.map(|v| Cmd::Advance(v as f32)));
+        }
+        return;
+    }
     let letter = code[0].to_ascii_uppercase();
     let mut i = 1;
     let (major, minor, ni) = parse_code_number(code, i);
@@ -468,10 +482,16 @@ fn keep_slots(p: Params, keep: u8) -> Params {
     Params { mask: p.mask & keep, ..p }
 }
 
-/// M106/M107: whether the P parameter (if any) selects the part fan (absent, 0 or 1).
-fn part_fan(s: &[u8]) -> bool {
+/// M106/M107: the fan the P parameter selects, at `speed`: the part fan (absent, 0 or 1), Bambu's side fan (2) or its
+/// chamber fan (3). Others are left out.
+fn fan(s: &[u8], speed: f32) -> Option<Cmd> {
     let (mask, v) = letter_vals(s, b"P");
-    mask == 0 || v[0] <= 1.0
+    match if mask == 0 { 0 } else { v[0] as i32 } {
+        0 | 1 => Some(Cmd::Fan(speed)),
+        2 => Some(Cmd::SideFan(speed)),
+        3 => Some(Cmd::ChamberFan(speed)),
+        _ => None,
+    }
 }
 
 /// Turns the machine-setting commands of the ignored list into motion-log commands. Everything else in that
@@ -510,16 +530,16 @@ fn log_machine_command(letter: u8, major: u32, rest: &[u8], out: &mut ChunkOut) 
             }
         }
         (b'M', 106) => {
-            if part_fan(rest) {
-                let (mask, v) = letter_vals(rest, b"S");
-                if mask & 1 != 0 {
-                    out.cmds.push(Cmd::Fan((v[0] / 255.0).clamp(0.0, 1.0)));
-                }
+            let (mask, v) = letter_vals(rest, b"S");
+            if mask & 1 != 0 {
+                out.cmds.extend(fan(rest, (v[0] / 255.0).clamp(0.0, 1.0)));
             }
         }
-        (b'M', 107) => {
-            if part_fan(rest) {
-                out.cmds.push(Cmd::Fan(0.0));
+        (b'M', 107) => out.cmds.extend(fan(rest, 0.0)),
+        (b'M', 900) => {
+            let (mask, v) = letter_vals(rest, b"K");
+            if mask & 1 != 0 && v[0] >= 0.0 {
+                out.cmds.push(Cmd::Advance(v[0]));
             }
         }
         (b'M', 140 | 190) => {
@@ -792,11 +812,17 @@ mod tests {
     fn fans() {
         assert_eq!(lex("M106 S127", true), vec![Cmd::Fan(127.0 / 255.0)]);
         assert_eq!(lex("M106 S255 P1", true), vec![Cmd::Fan(1.0)]);
-        assert_eq!(lex("M106 P2 S255", true), vec![], "other fans are ignored");
+        assert_eq!(lex("M106 P2 S255", true), vec![Cmd::SideFan(1.0)]);
+        assert_eq!(lex("M106 P3 S51", true), vec![Cmd::ChamberFan(0.2)]);
+        assert_eq!(lex("M107 P3", true), vec![Cmd::ChamberFan(0.0)]);
+        assert_eq!(lex("M106 P5 S255", true), vec![], "a fan nobody knows");
+        assert_eq!(lex("M900 K0.04 L1000 M10", true), vec![Cmd::Advance(0.04)]);
+        assert_eq!(lex("SET_PRESSURE_ADVANCE EXTRUDER=extruder advance=0.05", true), vec![Cmd::Advance(0.05)]);
+        assert_eq!(lex("SET_PRESSURE_ADVANCE", true), vec![]);
         assert_eq!(lex("M106", true), vec![], "without S there is no speed to log");
         assert_eq!(lex("M107", true), vec![Cmd::Fan(0.0)]);
         assert_eq!(lex("M107 P0", true), vec![Cmd::Fan(0.0)]);
-        assert_eq!(lex("M107 P2", true), vec![]);
+        assert_eq!(lex("M107 P2", true), vec![Cmd::SideFan(0.0)]);
     }
 
     #[test]
@@ -820,7 +846,7 @@ mod tests {
     #[test]
     fn log_off_drops_the_new_commands() {
         let out = lex_chunk(
-            b"G4 P500 M400 G28 M204 S5000 M205 X8 M201 X1 M203 X1 SET_VELOCITY_LIMIT ACCEL=1 M106 S127 M107 M104 S210 M140 S60 M141 S40 M220 S110 G10 G11",
+            b"G4 P500 M400 G28 M204 S5000 M205 X8 M201 X1 M203 X1 SET_VELOCITY_LIMIT ACCEL=1 M106 S127 M106 P2 S9 M900 K1 M107 M104 S210 M140 S60 M141 S40 M220 S110 G10 G11",
             true,
             false,
         );

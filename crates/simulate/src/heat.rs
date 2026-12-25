@@ -8,7 +8,6 @@ use layerlens_beads::BeadPrint;
 use layerlens_toolpath::{MachineState, Motion, Toolpaths};
 use rayon::prelude::*;
 
-use crate::collapse::strand;
 use crate::config::SimConfig;
 use crate::lay::Laid;
 use crate::materials::MaterialProps;
@@ -17,7 +16,7 @@ use crate::melt::Melt;
 /// Cell of the grid that remembers when plastic last landed, mm.
 const CELL: f32 = 2.0;
 /// The bed's warmth fades over this height, mm (estimated).
-const BED_REACH: f32 = 10.0;
+pub(crate) const BED_REACH: f32 = 10.0;
 /// Heat carried off by still air, and what a full fan adds, W/(m²·K) (typical values for FFF).
 const STILL: f32 = 10.0;
 const FAN: f32 = 40.0;
@@ -111,7 +110,7 @@ pub(crate) fn warmth(print: &BeadPrint, laid: &[Laid], motion: &Motion, material
             let key = (motion.moves.get(laid[i].by as usize).map_or(u32::MAX, |m| m.state), b.filament);
             let sinks = match known.filter(|k| k.0 == key) {
                 Some(k) => k.1,
-                None => Melt::strand(material, nozzle, base, strand(b), state.map_or(1.0, |s| s.fan)).sinks(),
+                None => Melt::strand(material, nozzle, base, 0.9 * b.width[0].min(b.width[1]).max(0.2), state.map_or(1.0, |s| s.fan)).sinks(),
             };
             known = Some((key, sinks));
             out.sinks[i] = sinks;
@@ -196,8 +195,13 @@ mod tests {
                 gloss: 128,
             }
         };
-        let print =
-            BeadPrint { beads: vec![bead(0), bead(1)], layer_starts: vec![0, 1, 2], layers: vec![[0.2, 0.2], [0.4, 0.2]], layer_time: vec![1.0; 2] };
+        let print = BeadPrint {
+            beads: vec![bead(0), bead(1)],
+            layer_starts: vec![0, 1, 2],
+            layers: vec![[0.2, 0.2], [0.4, 0.2]],
+            layer_time: vec![1.0; 2],
+            ..Default::default()
+        };
         let bounds = Bounds { min: [-x, -1.0, 0.0], max: [x, 1.0, 0.4] };
         let paths = Toolpaths {
             layers: Vec::new(),

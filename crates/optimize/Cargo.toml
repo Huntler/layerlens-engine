@@ -1,0 +1,22 @@
+[package]
+name = "layerlens-optimize"
+description = "Finds the slicer settings that print a part best, by simulating it with different ones."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+layerlens-toolpath.workspace = true
+layerlens-gcode.workspace = true
+layerlens-beads.workspace = true
+layerlens-simulate.workspace = true
+layerlens-inspect.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+thiserror.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

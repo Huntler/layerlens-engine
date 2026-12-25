@@ -731,6 +731,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "layerlens-optimize"
+version = "0.1.0"
+dependencies = [
+ "layerlens-beads",
+ "layerlens-gcode",
+ "layerlens-inspect",
+ "layerlens-simulate",
+ "layerlens-toolpath",
+ "log",
+ "rayon",
+ "serde_json",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "layerlens-render"
 version = "0.1.0"
 dependencies = [
@@ -741,6 +757,7 @@ dependencies = [
  "layerlens-gcode",
  "layerlens-heightgrid",
  "layerlens-optics",
+ "layerlens-simulate",
  "layerlens-toolpath",
  "layerlens-voxel",
  "log",

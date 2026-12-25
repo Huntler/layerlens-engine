@@ -18,14 +18,21 @@ const DEFAULT_JSON: &str = r#"{
     "x": { "frequency_hz": 45, "damping": 0.1 },
     "y": { "frequency_hz": 38, "damping": 0.1 },
     "input_shaper": { "type": "mzv", "mistuning": 0.05 },
-    "bed_mass_g": 900,
-    "pressure_advance_error_s": 0.001,
+    "bed_mass_g": 900, "head_mass_g": 400, "guide_friction_n": 0.5,
+    "pressure_advance_error_s": 0.003,
+    "advance_curve": null,
+    "bowden_mm": 0,
+    "backlash_mm": 0.008,
     "feeder_eccentricity": 0.004,
     "feeder_circumference_mm": 23,
+    "gear_ripple": 0.003,
     "filament_drift": 0.006,
+    "filament_wetness": 0.0,
     "z_wobble_mm": 0.01,
     "z_pitch_mm": 8,
     "z_repeatability_mm": 0.005,
+    "bed_unevenness_mm": 0.02,
+    "first_layer_offset_mm": -0.01,
     "ambient_c": 25,
     "chamber_c": null,
     "nozzle_c": null,
@@ -33,10 +40,12 @@ const DEFAULT_JSON: &str = r#"{
     "acceleration": null,
     "corner_velocity": null
   },
+  "walls": { "softness": 1, "nozzle_push_n_mm": 15, "tears_at": 0.25, "end_bulge": 0.5, "melt_shrink": 0.08, "pull_share": 0.5, "heat_cell_mm": 0.6 },
+  "air": { "part_fan_m_s": 3, "side_fan_m_s": 1.5, "chamber_fan_m_s": 0.2, "link_mm": 0.5 },
   "materials": { "PLA": { "oozing": 1.0 } },
   "effects": {
     "ghosting": 1, "flow": 1, "layer_lines": 1, "top_surface": 1, "seams": 1,
-    "sagging": 1, "collapse": 1, "stringing": 1, "warping": 1, "gloss": 1
+    "sagging": 1, "collapse": 1, "stringing": 1, "curling": 1, "soft_walls": 1, "wall_pull": 1, "warping": 1, "gloss": 1
   }
 }"#;
 
@@ -341,8 +350,10 @@ fn kinematics_is_guessed_from_the_header() {
 fn materials_are_loose_and_overridable() {
     let config = SimConfig::default();
     assert_eq!(config.material_for("PLA"), materials::PLA);
-    assert_eq!(config.material_for("ABS-GF"), materials::ABS);
-    assert_eq!(config.material_for("Nylon"), materials::GENERIC);
+    assert_eq!(config.material_for("ABS-GF").set_temp_c, materials::ABS.set_temp_c);
+    assert!(config.material_for("ABS-GF").stiffness_gpa > materials::ABS.stiffness_gpa, "glass fibre makes it stiffer");
+    assert_eq!(config.material_for("Nylon"), materials::PA);
+    assert_eq!(config.material_for("PVA"), materials::GENERIC);
     let mut config = config;
     config.materials.insert("PLA".to_string(), MaterialOverride { oozing: Some(2.5), ..Default::default() });
     assert_eq!(config.material_for("PLA").oozing, 2.5);
@@ -376,5 +387,5 @@ fn the_longest_matching_material_name_wins() {
     assert_eq!(config.material_for("PLA-CF").gloss, 0.2, "the longer name wins");
     assert_eq!(config.material_for("PLA-HF").gloss, materials::PLA.gloss, "PLA-CF does not match PLA-HF");
     assert_eq!(config.material_for("").gloss, materials::GENERIC.gloss);
-    assert_eq!(config.material_for("Nylon").oozing, materials::GENERIC.oozing);
+    assert_eq!(config.material_for("PVA").oozing, materials::GENERIC.oozing);
 }

@@ -8,9 +8,13 @@ use crate::config::{Kinematics, Method, SimConfig};
 use crate::flow::Flow;
 use crate::heat::{self, Air};
 use crate::materials::{GENERIC, MaterialProps};
+use crate::nozzle::Hotend;
 use crate::plan::plan;
 use crate::ringing::Ringing;
-use crate::{Error, collapse, lay, layer_lines, process, ringing, strings, surface, warping};
+use crate::{Error, collapse, lay, layer_lines, process, profiles, ringing, stress, strings, surface, warping};
+
+/// Strength of a plastic as a share of its stiffness (typical: 50 MPa for the 3.5 GPa of PLA).
+const STRONG: f32 = 0.015;
 
 /// Simulates a print: the beads `paths` really becomes on the machine `cfg` describes.
 ///
@@ -30,7 +34,9 @@ pub struct Laying<'a> {
     pub layer: usize,
     /// What the layer got since the last complete one. A layer comes back when another object of the print adds to it.
     pub beads: &'a [Bead],
-    /// These beads are final but for the warping at the end; otherwise a longer list follows.
+    /// What still moves: the path in progress, and what hangs on the nozzle or falls. The next look replaces it.
+    pub loose: &'a [Bead],
+    /// These beads are final but for the warping at the end; otherwise a longer list follows, with the same beginning.
     pub complete: bool,
     /// Where the nozzle is, mm.
     pub nozzle: [f32; 3],
@@ -53,7 +59,10 @@ pub fn simulate_live(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let cfg = cfg.sanitized();
+    let mut cfg = cfg.sanitized();
+    let (printer, closed) = profiles::fit(&cfg.printer, &paths.header);
+    cfg.printer = printer;
+    let cfg = cfg;
     progress.report("SIMULATING", 0.0);
     if !cfg.enabled || cfg.is_neutral() {
         let out = nominal(paths);
@@ -70,26 +79,43 @@ pub fn simulate_live(
     let plan = plan(motion, &cfg.printer);
     stop(0.15)?;
     let air = Air::new(motion, &cfg);
-    // One value per filament in the header; the first stands for all.
-    let melts = paths.header.pairs.get("filament_max_volumetric_speed").and_then(|v| v.split(',').next()?.trim().parse().ok()).filter(|v| *v > 1.0);
+    let hotend = Hotend::new(&paths.header, &cfg.printer);
     let loads = match cfg.kinematics_for(&paths.header) {
         Kinematics::Bedslinger => ringing::loads(motion, &materials.iter().map(|m| m.density_g_cm3).collect::<Vec<_>>()),
         _ => Vec::new(),
     };
     if cfg.method == Method::Process {
+        let main = main_material(paths, &materials);
+        let case = stress::Case { cfg: &cfg, material: &main, air };
+        // Each takes long on a large print, and they do not need each other.
+        let (flow, (ringing, order)) = rayon::join(
+            || Flow::new(motion, &plan, &cfg, &materials, &air, &hotend),
+            || rayon::join(|| (on.ghosting > 0.0).then(|| Ringing::new(&plan, &cfg.printer, &loads)), || process::Order::of(paths, motion)),
+        );
         let job = process::Job {
             paths,
             motion,
             plan: &plan,
             cfg: &cfg,
-            flow: Flow::new(motion, &plan, &cfg, &materials, &air, melts),
-            ringing: (on.ghosting > 0.0).then(|| Ringing::new(&plan, &cfg.printer, &loads)),
+            flow,
+            ringing,
             materials: &materials,
+            main,
+            hotend,
+            grips: case.grips(),
+            closed: closed && cfg.printer.chamber_c.is_none(),
             air,
         };
-        let mut out = process::run(&job, progress, cancel, show)?;
-        if on.warping > 0.0 {
-            warping::apply(&mut out, &cfg, &main_material(paths, &materials), &air);
+        // The stress needs only the plan, so it is solved beside the process.
+        let (printed, bent) = std::thread::scope(|threads| {
+            let bent = threads.spawn(|| stress::solve(&nominal(paths), &case, cancel));
+            (process::run(&job, order, progress, cancel, show), bent.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+        });
+        let (mut out, bonds) = printed?;
+        if let Some(bent) = bent {
+            let strength = STRONG * main.stiffness_gpa * 1e3;
+            out.notes.extend(bent.notes(&out.layers, &bonds, strength));
+            bent.apply(&mut out);
         }
         progress.report("SIMULATING", 1.0);
         return Ok(out);
@@ -98,17 +124,20 @@ pub fn simulate_live(
         motion,
         plan: &plan,
         cfg: &cfg,
-        flow: (on.flow > 0.0 || on.stringing > 0.0).then(|| Flow::new(motion, &plan, &cfg, &materials, &air, melts)),
+        flow: (on.flow > 0.0 || on.stringing > 0.0).then(|| Flow::new(motion, &plan, &cfg, &materials, &air, &hotend)),
         ringing: (on.ghosting > 0.0).then(|| Ringing::new(&plan, &cfg.printer, &loads)),
     };
     let (mut out, mut laid) = lay::apply(paths, &job, nominal(paths));
     stop(0.4)?;
-    if on.collapse > 0.0 {
-        (out, laid) = collapse::apply(out, laid, motion, &materials, &air, &cfg);
+    let mut hung = Vec::new();
+    if on.collapse > 0.0 || on.sagging > 0.0 {
+        (out, laid, hung) = collapse::apply(out, laid, motion, &materials, &air, &cfg);
     }
     stop(0.5)?;
     if on.gloss > 0.0 || on.layer_lines > 0.0 || on.sagging > 0.0 {
-        let warmth = heat::warmth(&out, &laid, motion, &materials, &air);
+        let mut warmth = heat::warmth(&out, &laid, motion, &materials, &air);
+        // What hung in the air has sunk already.
+        warmth.sinks.iter_mut().zip(&hung).filter(|(_, hung)| **hung).for_each(|(s, _)| *s = 0.0);
         if on.gloss > 0.0 {
             heat::gloss(&mut out, &laid, &warmth, &materials, on.gloss);
         }

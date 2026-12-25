@@ -149,7 +149,7 @@ mod tests {
             }
         }
         let layer_starts = (0..=LAYERS).map(|i| (3 * i) as u32).collect();
-        BeadPrint { beads, layer_starts, layers, layer_time: vec![0.2; LAYERS] }
+        BeadPrint { beads, layer_starts, layers, layer_time: vec![0.2; LAYERS], ..Default::default() }
     }
 
     /// A config with the printer's own wobble and Z error and one strength.
@@ -231,6 +231,8 @@ mod tests {
             layer_starts: vec![0, 1, 3],
             layers: vec![[0.2, HEIGHT], [0.4, HEIGHT]],
             layer_time: vec![0.2; 2],
+            bonds: Vec::new(),
+            notes: Vec::new(),
         };
         apply(&mut print, &config(1.0, 7));
         let (lo, hi) = (&print.beads[1], &print.beads[2]);

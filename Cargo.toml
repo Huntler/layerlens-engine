@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optics", "crates/voxel", "crates/beads", "crates/simulate", "crates/inspect", "crates/render", "crates/egui"]
+members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optics", "crates/voxel", "crates/beads", "crates/simulate", "crates/inspect", "crates/optimize", "crates/render", "crates/egui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ layerlens-optics = { path = "crates/optics", version = "0.1.0" }
 layerlens-beads = { path = "crates/beads", version = "0.1.0" }
 layerlens-simulate = { path = "crates/simulate", version = "0.1.0" }
 layerlens-inspect = { path = "crates/inspect", version = "0.1.0" }
+layerlens-optimize = { path = "crates/optimize", version = "0.1.0" }
 layerlens-render = { path = "crates/render", version = "0.1.0", default-features = false }
 layerlens-egui = { path = "crates/egui", version = "0.1.0" }
 egui = "0.37"

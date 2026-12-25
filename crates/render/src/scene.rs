@@ -114,12 +114,16 @@ pub(crate) struct State {
 pub(crate) struct Inner {
     pub id: u64,
     pub version: AtomicU64,
+    /// Counts the steps in which a print grew in place.
+    grown: AtomicU64,
     pub pipes: Arc<Pipelines>,
     /// The volume's buffers, for scenes that share it.
     buffers: Vec<wgpu::Buffer>,
     pub group0: wgpu::BindGroup,
     /// Whether the scene prints beads (its group 0 carries the BVH and the bead table).
     pub beads: bool,
+    /// The nodes of the tree over the beads; the materials when there are none.
+    nodes: wgpu::Buffer,
     mats: wgpu::Buffer,
     setting_gpu: Mutex<Option<Arc<SettingGpu>>>,
     setting_error: RwLock<Option<SceneError>>,
@@ -159,7 +163,9 @@ fn buf(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
 fn material_bytes(filaments: &[Filament]) -> Vec<u8> {
     let mut m: Vec<[f32; 4]> = Vec::with_capacity(32);
     for i in 0..16 {
-        let f = filaments.get(i).cloned().unwrap_or_else(|| Filament::from_color("default", layerlens_optics::DEFAULT_PALETTE[i % 8]));
+        // The last slot is the nozzle of a growing print, unless a filament has it.
+        let spare = || if i == 15 { [150, 140, 120] } else { layerlens_optics::DEFAULT_PALETTE[i % 8] };
+        let f = filaments.get(i).cloned().unwrap_or_else(|| Filament::from_color("default", spare()));
         let c = f.linear();
         let k = f.absorption();
         m.push([c[0], c[1], c[2], f.surface.roughness()]);
@@ -415,22 +421,38 @@ impl Scene {
 
     /// This scene of beads with others, sharing everything else.
     fn sharing(&self, device: &wgpu::Device, bvh: &Bvh, parts: Vec<Part>) -> Scene {
-        let inner = &self.0;
         let nodes = buf(device, "ll bnodes", bytemuck::cast_slice(&bvh.nodes));
         let beads = buf(device, "ll beads", bytemuck::cast_slice(&bvh.beads));
+        self.with_buffers(device, nodes, &beads, parts)
+    }
+
+    /// This scene of beads with others that lie in these buffers.
+    pub(crate) fn with_bead_buffers(&self, device: &wgpu::Device, nodes: &wgpu::Buffer, beads: &wgpu::Buffer) -> Scene {
+        self.with_buffers(device, nodes.clone(), beads, Vec::new())
+    }
+
+    /// The buffer of the tree's nodes.
+    pub(crate) fn bead_nodes(&self) -> &wgpu::Buffer {
+        &self.0.nodes
+    }
+
+    fn with_buffers(&self, device: &wgpu::Device, nodes: wgpu::Buffer, beads: &wgpu::Buffer, parts: Vec<Part>) -> Scene {
+        let inner = &self.0;
         // The materials change in place, so every scene needs its own.
         let filaments = self.filaments();
         let mut mat_data = material_bytes(&filaments);
         mat_data.extend_from_slice(&if inner.assembly { part_bytes(&parts) } else { wire_bytes(&inner.volume.wires) });
         let mats = buf(device, "ll materials", &mat_data);
-        let group0 = make_group0(device, &inner.pipes.layouts.layout0_beads, &inner.buffers, &mats, &[(9, &nodes), (10, &beads)]);
+        let group0 = make_group0(device, &inner.pipes.layouts.layout0_beads, &inner.buffers, &mats, &[(9, &nodes), (10, beads)]);
         let setting_gpu = inner.setting_gpu.lock().ok().and_then(|g| g.clone());
         Scene(Arc::new(Inner {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             version: AtomicU64::new(0),
+            grown: AtomicU64::new(0),
             pipes: inner.pipes.clone(),
             buffers: inner.buffers.clone(),
             group0,
+            nodes,
             beads: true,
             mats,
             setting_gpu: Mutex::new(setting_gpu),
@@ -515,10 +537,12 @@ impl Scene {
         let scene = Scene(Arc::new(Inner {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             version: AtomicU64::new(0),
+            grown: AtomicU64::new(0),
             pipes,
             buffers,
             group0,
             beads: !tail.is_empty(),
+            nodes: bead_bufs.into_iter().next().unwrap_or_else(|| mats.clone()),
             mats,
             setting_gpu: Mutex::new(None),
             setting_error: RwLock::new(None),
@@ -576,6 +600,15 @@ impl Scene {
 
     pub(crate) fn bump(&self) {
         self.0.version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn grow(&self) {
+        self.0.grown.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Increments whenever the beads changed in place ([`crate::live`]): the picture is another one, but nobody edited it.
+    pub fn grown(&self) -> u64 {
+        self.0.grown.load(Ordering::Relaxed)
     }
 
     /// A process-unique id.

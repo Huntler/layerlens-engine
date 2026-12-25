@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use layerlens_beads::{Bead, BeadPrint, Bvh, FALLEN, SEAM, STRING, near};
+use layerlens_beads::{Bead, BeadPrint, Bvh, FALLEN, Note, NoteKind, SEAM, STRING, near};
 use layerlens_toolpath::{Bounds, Cancel, Feature};
 use rayon::prelude::*;
 
+use crate::walls::steps;
 use crate::{Finding, Kind, Severity};
 
 /// Lines of one kind this close belong together, mm.
@@ -21,6 +22,14 @@ const SPOTS: usize = 10;
 /// Part of a line's cross-section that its round sides leave out, in heights: `1 − π/4`.
 const ROUND: f32 = 0.2146;
 
+/// A strand in the air is drawn out unevenly while it is hot, though its plastic is all there: only one that is nearly gone is a
+/// flaw, by the share that is missing (estimated).
+const GONE: f32 = 0.9;
+/// Plastic that lies less than this below its layer has not fallen, mm.
+const DOWN: f32 = 0.2;
+/// So much of a finding's line, as a share, is as bad as it says.
+const SHARE: f32 = 0.03;
+
 /// The limits of minor, moderate and severe, in what [`Kind::describe`] counts (estimated).
 pub(crate) fn limits(kind: Kind) -> [f32; 3] {
     match kind {
@@ -28,10 +37,17 @@ pub(crate) fn limits(kind: Kind) -> [f32; 3] {
         Kind::Lifted => [0.1, 0.3, 1.0],
         Kind::Sag => [0.12, 0.3, 0.8],
         Kind::Shift => [0.1, 0.2, 0.4],
+        Kind::Step => [0.02, 0.04, 0.1],
         Kind::Thin => [0.3, 0.45, 0.65],
         Kind::Blob => [0.3, 0.5, 0.9],
         Kind::Seam => [0.3, 0.6, 1.0],
         Kind::Rough => [0.05, 0.09, 0.15],
+        Kind::Knocked | Kind::Slipped => [0.0; 3],
+        Kind::Cracked => [1.0, 1.3, 2.0],
+        Kind::Weak => [0.7, 0.8, 0.9],
+        Kind::Fused => [0.35, 0.6, f32::INFINITY],
+        Kind::Bumped => [0.12, 0.25, 0.6],
+        Kind::Shrunk => [0.003, 0.006, 0.02],
         Kind::Strings => [5.0, 40.0, 200.0],
     }
 }
@@ -42,6 +58,7 @@ fn least(kind: Kind) -> f32 {
         Kind::Fallen => 0.0,
         Kind::Strings => 5.0,
         Kind::Seam => 0.3,
+        Kind::Step => 10.0,
         _ => 0.8,
     }
 }
@@ -57,6 +74,7 @@ pub struct Found {
 
 /// Compares `print` with the tree over the planned beads, both in the same coordinates. `None` when cancelled.
 pub fn find(print: &BeadPrint, plan: &Bvh, cancel: &Cancel) -> Option<Found> {
+    let shrunk = print.notes.iter().find(|n| n.kind == NoteKind::Shrunk);
     let flaws: Vec<Vec<Flaw>> = (0..print.layers.len())
         .into_par_iter()
         .map(|l| {
@@ -64,15 +82,20 @@ pub fn find(print: &BeadPrint, plan: &Bvh, cancel: &Cancel) -> Option<Found> {
                 return Vec::new();
             }
             let first = print.layer_starts[l];
-            print.layer(l).iter().zip(first..).filter_map(|(b, i)| flaw(b, i, print.layers[l], plan)).collect()
+            print.layer(l).iter().zip(first..).filter_map(|(b, i)| flaw(&grown(b, shrunk), i, print.layers[l], plan)).collect()
         })
         .collect();
     if cancel.is_cancelled() {
         return None;
     }
     let mut cells: BTreeMap<(Kind, [i32; 3]), Vec<Flaw>> = BTreeMap::new();
-    for f in flaws.into_iter().flatten() {
-        cells.entry((f.kind, f.at.map(|v| (v / CELL).floor() as i32))).or_default().push(f);
+    for f in flaws.into_iter().flatten().chain(steps(print, plan)) {
+        let mut cell = f.at.map(|v| (v / CELL).floor() as i32);
+        if f.kind == Kind::Step {
+            // It is between two layers, and the next one is another.
+            cell[2] = f.layer as i32;
+        }
+        cells.entry((f.kind, cell)).or_default().push(f);
     }
     let mut out = Found { findings: Vec::new(), marks: vec![0; print.beads.len()] };
     let mut open: BTreeSet<(Kind, [i32; 3])> = cells.keys().copied().collect();
@@ -93,10 +116,11 @@ pub fn find(print: &BeadPrint, plan: &Bvh, cancel: &Cancel) -> Option<Found> {
         own.sort_by_key(|f| f.bead); // not the order of the search
         groups.extend(gather(start.0, &own));
     }
+    groups.extend(print.notes.iter().filter_map(|n| noted(n, print)).map(|f| (f, Vec::new())));
     groups.sort_by(|(a, _), (b, _)| b.severity.cmp(&a.severity).then(a.kind.cmp(&b.kind)).then(b.length.total_cmp(&a.length)));
     let mut counts: BTreeMap<Kind, usize> = BTreeMap::new();
     for (finding, beads) in groups {
-        beads.iter().for_each(|(i, mark)| out.marks[*i as usize] = *mark);
+        beads.iter().for_each(|(i, mark)| out.marks[*i as usize] = out.marks[*i as usize].max(*mark));
         let n = counts.entry(finding.kind).or_default();
         *n += 1;
         if *n <= MOST {
@@ -106,16 +130,63 @@ pub fn find(print: &BeadPrint, plan: &Bvh, cancel: &Cancel) -> Option<Found> {
     Some(out)
 }
 
+/// A bead before the whole part shrank: that is one finding, and not one of every wall.
+pub(crate) fn grown(b: &Bead, shrunk: Option<&Note>) -> Bead {
+    let Some(n) = shrunk else { return *b };
+    let back = |p: [f32; 3]| [0, 1, 2].map(|k| n.at[k] + (p[k] - n.at[k]) / (1.0 - n.value));
+    Bead { a: back(b.a), b: back(b.b), ..*b }
+}
+
+/// What the simulation noticed itself, if it is bad enough.
+fn noted(n: &Note, print: &BeadPrint) -> Option<Finding> {
+    let kind = match n.kind {
+        NoteKind::Weak => Kind::Weak,
+        NoteKind::Crack => Kind::Cracked,
+        NoteKind::Knocked => Kind::Knocked,
+        NoteKind::Bump => Kind::Bumped,
+        NoteKind::Slip => Kind::Slipped,
+        NoteKind::Shrunk => Kind::Shrunk,
+        NoteKind::Support => Kind::Fused,
+        // How high it lifts is measured on the lines.
+        NoteKind::Loose => return None,
+        // How large the cells had to be says nothing about the part.
+        NoteKind::CoarseHeat | NoteKind::CoarseStress => return None,
+    };
+    let severity = Severity::of(n.value, limits(kind))?;
+    let mut bounds = Bounds::EMPTY;
+    bounds.add(n.at);
+    if matches!(kind, Kind::Weak | Kind::Cracked | Kind::Slipped | Kind::Shrunk | Kind::Fused) {
+        // The whole of these layers, up to the top where everything after it is concerned.
+        let to = if kind == Kind::Slipped { print.layers.len() } else { (n.layers[1] as usize + 1).min(print.layers.len()) };
+        let solid = (n.layers[0] as usize..to).flat_map(|l| print.layer(l)).filter(|b| b.flags & STRING == 0);
+        solid.for_each(|b| bounds.add(b.a));
+    }
+    Some(Finding {
+        kind,
+        severity,
+        value: n.value,
+        at: n.at,
+        spots: Vec::new(),
+        bounds,
+        layers: n.layers,
+        length: 0.0,
+        facing: [1.0, 0.0, 0.0],
+        view: [0.0, -1.0, 0.0],
+        hidden: false,
+        part: None,
+    })
+}
+
 /// A bead that is not as planned.
 #[derive(Clone, Copy, Debug)]
-struct Flaw {
-    kind: Kind,
-    value: f32,
-    bead: u32,
-    layer: u32,
-    at: [f32; 3],
-    length: f32,
-    facing: [f32; 3],
+pub(crate) struct Flaw {
+    pub kind: Kind,
+    pub value: f32,
+    pub bead: u32,
+    pub layer: u32,
+    pub at: [f32; 3],
+    pub length: f32,
+    pub facing: [f32; 3],
 }
 
 /// Puts the flaws of one place together, with the mark of every bead.
@@ -124,19 +195,16 @@ fn gather(kind: Kind, own: &[&Flaw]) -> Option<(Finding, Vec<(u32, u8)>)> {
     let mut sorted = own.to_vec();
     sorted.sort_by(|a, b| b.value.total_cmp(&a.value));
     let worst = *sorted.first()?;
-    // A single short piece is no measure: at least a millimetre of line is this bad.
+    // A single short piece is no measure: at least a millimetre of line is this bad, and of a long one a share.
+    let enough = length.min(1.0).max(SHARE * length);
     let mut sum = 0.0;
     let peak = sorted.iter().find(|f| {
         sum += f.length;
-        sum >= length.min(1.0) - 1e-4
+        sum >= enough - 1e-4
     });
     let value = if kind == Kind::Strings { length } else { peak.unwrap_or(&worst).value };
     let severity = match kind {
-        // How much came down counts as well as how deep.
-        Kind::Fallen if value > limits(kind)[2] && length > 15.0 || length > 60.0 => Severity::Severe,
-        Kind::Fallen if value > limits(kind)[1] && length > 2.0 || length > 15.0 => Severity::Moderate,
-        Kind::Fallen if value < 0.2 => return None, // it lies where it belongs
-        Kind::Fallen => Severity::Minor,
+        Kind::Fallen => fallen(value, length)?,
         _ => Severity::of(value, limits(kind))?,
     };
     if length < least(kind) {
@@ -182,6 +250,11 @@ pub(crate) fn area(b: &Bead) -> f32 {
     (w - ROUND * h).max(0.1 * w) * h
 }
 
+/// Whether it set as a free filament and was pressed onto nothing.
+fn is_round(b: &Bead) -> bool {
+    (0..2).all(|k| (b.width[k] / b.height[k] - 1.0).abs() < 0.1)
+}
+
 /// The planned line a bead was meant to be: its bead, how far away its middle is seen from above, and whether a loop starts
 /// close by.
 pub(crate) fn planned(b: &Bead, [top, height]: [f32; 2], plan: &Bvh) -> Option<(Bead, f32, bool)> {
@@ -213,7 +286,9 @@ fn flaw(b: &Bead, bead: u32, layer: [f32; 2], plan: &Bvh) -> Option<Flaw> {
     let (at, length, across) = axis(b);
     let make = |kind, value, facing| Some(Flaw { kind, value, bead, layer: b.layer.into(), at, length, facing });
     if b.flags & FALLEN != 0 {
-        return make(Kind::Fallen, (layer[0] - 0.5 * layer[1] - at[2]).max(0.0), across);
+        // What the nozzle drew along to its next line and what lies where it belongs is a thread and has not come down.
+        let down = layer[0] - 0.5 * layer[1] - at[2];
+        return if down >= DOWN { make(Kind::Fallen, down, across) } else { make(Kind::Strings, length, across) };
     }
     if b.flags & STRING != 0 {
         // Threads to the wipe tower and the supports come off with them.
@@ -227,6 +302,8 @@ fn flaw(b: &Bead, bead: u32, layer: [f32; 2], plan: &Bvh) -> Option<Flaw> {
     let (was, away, seam) = planned(b, layer, plan)?;
     let up = at[2] - 0.5 * (was.a[2] + was.b[2]);
     let flow = area(b) / area(&was).max(1e-6) - 1.0;
+    // Free filament is round.
+    let hangs = feature == Feature::Bridge || is_round(b) && was.width[0] > 1.2 * was.height[0];
     let is_top = matches!(feature, Feature::Top | Feature::Ironing);
     let raised = if is_top && up < limits(Kind::Rough)[2] * 1.5 { Kind::Rough } else { Kind::Lifted };
     let less = if seam { Kind::Seam } else { Kind::Thin };
@@ -234,7 +311,21 @@ fn flaw(b: &Bead, bead: u32, layer: [f32; 2], plan: &Bvh) -> Option<Flaw> {
     let aside = if feature == Feature::OuterWall { away } else { 0.0 };
     let (kind, value, _) = [(Kind::Sag, -up), (raised, up), (Kind::Shift, aside), (less, -flow), (more, flow)]
         .into_iter()
+        .filter(|(k, v)| !hangs || *k != Kind::Blob && (*k != Kind::Thin || *v > GONE))
         .filter_map(|(k, v)| Severity::of(v, limits(k)).map(|s| (k, v, s)))
         .reduce(|a, b| if b.2 > a.2 { b } else { a })?;
     make(kind, value, if kind == Kind::Rough { [0.0, 0.0, 1.0] } else { across })
+}
+
+/// How bad it is that `length` mm of plastic lie `down` mm below their place: how much came down counts as well as how deep.
+/// `None` when they lie where they belong.
+pub(crate) fn fallen(down: f32, length: f32) -> Option<Severity> {
+    let [_, some, far] = limits(Kind::Fallen);
+    if down > far && length > 15.0 || length > 60.0 {
+        Some(Severity::Severe)
+    } else if down > some && length > 2.0 || length > 15.0 {
+        Some(Severity::Moderate)
+    } else {
+        (down >= DOWN).then_some(Severity::Minor)
+    }
 }

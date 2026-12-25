@@ -411,41 +411,62 @@ pub fn build_group(beads: &[Bead], opts: &BuildOptions) -> Group {
     Group { nodes, beads, min: bb.lo, max: bb.hi }
 }
 
+impl Group {
+    /// The root and the other nodes as they are when local node 1 lands on `node_at` and the first bead on `bead_at`.
+    pub fn placed(&self, node_at: u32, bead_at: u32) -> (GpuNode, Vec<GpuNode>) {
+        let shift = |n: &GpuNode| {
+            let mut n = *n;
+            // An empty node has no children to shift to; the wrapping never shows.
+            n.0[4] = n.0[4].wrapping_add(node_at).wrapping_sub(1);
+            n.0[5] += bead_at;
+            n
+        };
+        match self.nodes.split_first() {
+            Some((root, rest)) => (shift(root), rest.iter().map(shift).collect()),
+            None => (GpuNode([0; 20]), Vec::new()),
+        }
+    }
+}
+
+/// The top tree over groups that lie in their places already ([`Group::placed`]): the nodes from index 0 on, and the box of
+/// everything. Without groups it is one empty node.
+pub fn top_tree(groups: &[(GpuNode, [f32; 3], [f32; 3])]) -> (Vec<GpuNode>, [[f32; 3]; 2]) {
+    if groups.is_empty() {
+        let none = Aabb { lo: [0.0; 3], hi: [0.0; 3] };
+        return (vec![encode(&[], &none)], [none.lo, none.hi]);
+    }
+    let mut items: Vec<Item> = groups.iter().enumerate().map(|(i, g)| Item { bb: Aabb { lo: g.1, hi: g.2 }, id: i as u32 }).collect();
+    let tree = Binary::new(&mut items, 1);
+    let roots: Vec<GpuNode> = groups.iter().map(|g| g.0).collect();
+    let nodes = if let [root] = roots[..] { vec![root] } else { Wide::build(&tree, &items, Some(&roots)) };
+    let bb = tree.nodes[0].0;
+    (nodes, [bb.lo, bb.hi])
+}
+
 /// Puts groups under one top tree. Apart from the top region, the result is each group's data with shifted indices.
 pub fn assemble(groups: &[Group]) -> Bvh {
     let groups: Vec<&Group> = groups.iter().filter(|g| !g.nodes.is_empty()).collect();
     if groups.is_empty() {
-        let none = Aabb { lo: [0.0; 3], hi: [0.0; 3] };
-        return Bvh { nodes: vec![encode(&[], &none)], top_nodes: 1, ..Default::default() };
+        return Bvh { nodes: top_tree(&[]).0, top_nodes: 1, ..Default::default() };
     }
     // The top region's size is needed for the shifts: build it once with placeholder roots.
-    let mut items: Vec<Item> = groups.iter().enumerate().map(|(i, g)| Item { bb: Aabb { lo: g.min, hi: g.max }, id: i as u32 }).collect();
-    let tree = Binary::new(&mut items, 1);
-    let top = |roots: &[GpuNode]| if let [root] = roots { vec![*root] } else { Wide::build(&tree, &items, Some(roots)) };
-    let top_nodes = top(&vec![GpuNode([0; 20]); groups.len()]).len();
-
-    let (mut node_at, mut bead_at) = (top_nodes as u32, 0u32);
+    let blank: Vec<_> = groups.iter().map(|g| (GpuNode([0; 20]), g.min, g.max)).collect();
+    let top_nodes = top_tree(&blank).0.len() as u32;
+    let (mut node_at, mut bead_at) = (top_nodes, 0u32);
     let mut roots = Vec::with_capacity(groups.len());
     let mut rest = Vec::with_capacity(groups.iter().map(|g| g.nodes.len() - 1).sum());
     let mut beads = Vec::with_capacity(groups.iter().map(|g| g.beads.len()).sum());
     for g in &groups {
-        // Local node 1 lands on `node_at`.
-        let shift = |n: &GpuNode| {
-            let mut n = *n;
-            n.0[4] = n.0[4] + node_at - 1;
-            n.0[5] += bead_at;
-            n
-        };
-        roots.push(shift(&g.nodes[0]));
-        rest.extend(g.nodes[1..].iter().map(shift));
+        let (root, more) = g.placed(node_at, bead_at);
+        roots.push((root, g.min, g.max));
+        rest.extend(more);
         beads.extend_from_slice(&g.beads);
         node_at += g.nodes.len() as u32 - 1;
         bead_at += g.beads.len() as u32;
     }
-    let mut nodes = top(&roots);
+    let (mut nodes, [min, max]) = top_tree(&roots);
     nodes.extend(rest);
-    let bb = tree.nodes[0].0;
-    Bvh { nodes, beads, min: bb.lo, max: bb.hi, top_nodes: top_nodes as u32 }
+    Bvh { nodes, beads, min, max, top_nodes }
 }
 
 /// Builds the tree of a print, groups in parallel. `None` when cancelled.

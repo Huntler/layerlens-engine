@@ -51,6 +51,9 @@ fn zero() -> Effects {
         sagging: 0.0,
         collapse: 0.0,
         stringing: 0.0,
+        curling: 0.0,
+        soft_walls: 0.0,
+        wall_pull: 0.0,
         warping: 0.0,
         gloss: 0.0,
     }
@@ -149,4 +152,36 @@ fn the_run_reports_simulating_from_zero_to_one() {
     let log = Log::default();
     simulate(&paths(true), &off(), &log, &Cancel::new()).expect("runs");
     assert_eq!(reports(&log), vec![("SIMULATING".to_string(), 0.0), ("SIMULATING".to_string(), 1.0)]);
+}
+
+/// Hollow boxes of PLA, one line thick, as Heuer et al. printed them (Manufacturing Rev. 8, 32, 2021: 22 mm, line 0.5 × 0.3 mm, 30 mm/s,
+/// bed 60 °C, full fan). `wait`: how long the nozzle is elsewhere in every layer, s.
+fn boxed(nozzle: u32, wait: f32) -> Toolpaths {
+    let mut g = format!("; nozzle_diameter = 0.4\nG90\nM83\nM104 S{nozzle}\nM140 S60\nM106 S255\n");
+    for l in 1..=60 {
+        let z = 0.3 * l as f32;
+        g += &format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.3\n;TYPE:External perimeter\nG1 Z{z:.1} F3000\nG1 X50 Y50 F6000\n");
+        for [x, y] in [[72, 50], [72, 72], [50, 72], [50, 50]] {
+            g += &format!("G1 X{x} Y{y} E1.196 F1800\n");
+        }
+        if wait > 0.0 {
+            g += &format!("G4 P{:.0}\n", 1e3 * wait);
+        }
+    }
+    read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses")
+}
+
+/// There a hotter nozzle welds better and a longer layer worse, most of it within the first ten seconds, and no weld gets as strong as
+/// solid plastic.
+#[test]
+fn welds_depend_on_heat_and_time_as_measured() {
+    let weld = |nozzle: u32, wait: f32| {
+        let print = simulate(&boxed(nozzle, wait), &SimConfig::default(), &(), &Cancel::new()).expect("runs");
+        print.bonds[20..50].iter().sum::<f32>() / 30.0
+    };
+    let found = [190, 210, 230].map(|nozzle| [0.3, 6.3, 10.8, 15.6, 20.5].map(|wait| weld(nozzle, wait)));
+    found.iter().zip([190, 210, 230]).for_each(|(f, n)| println!("{n} °C: {f:.2?} after 3.2, 9.2, 13.7, 18.5 and 23.4 s"));
+    assert!((0..5).all(|t| found[0][t] < found[1][t] && found[1][t] < found[2][t]), "{found:?}");
+    assert!(found.iter().all(|f| f[0] > f[1] && f[0] - f[1] > 2.0 * (f[1] - f[4])), "{found:?}");
+    assert!(found.iter().flatten().all(|f| *f < 1.0), "{found:?}");
 }

@@ -68,6 +68,12 @@ pub struct MachineState {
     pub max_speed: [f32; 4],
     /// Part cooling fan, 0…1 (M106/M107).
     pub fan: f32,
+    /// The big fan at the side of the print, 0…1 (M106 P2 on Bambu printers).
+    pub aux_fan: f32,
+    /// The fan that takes air out of the chamber, 0…1 (M106 P3 on Bambu printers).
+    pub chamber_fan: f32,
+    /// Pressure advance the file sets, s (M900 K, Klipper's SET_PRESSURE_ADVANCE); `None` leaves it to the printer.
+    pub advance_s: Option<f32>,
     /// Set nozzle temperature in °C (M104/M109); 0 = unknown or off.
     pub nozzle_c: f32,
     /// Set bed temperature in °C (M140/M190); 0 = unknown or off.

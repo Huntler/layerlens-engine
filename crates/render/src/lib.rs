@@ -16,6 +16,7 @@ mod camera;
 pub mod cpu;
 mod gpu;
 mod image_out;
+pub mod live;
 #[cfg(feature = "looks")]
 pub mod look;
 mod scene;

@@ -432,6 +432,8 @@ const BATCH_TARGET_MS: f32 = 16.0;
 const MAX_SLICES: u32 = 16;
 /// Most samples traced in one frame.
 const MAX_BATCH: u32 = 32;
+/// A picture that begins anew within this time of the last beginning is one that changes all the time.
+const RESTLESS: Duration = Duration::from_millis(150);
 /// Shortest interval between filter runs while refining.
 const FILTER_INTERVAL: Duration = Duration::from_millis(66);
 
@@ -463,6 +465,10 @@ pub struct Viewport {
     /// ([`crate::optional_features`]); ignored without them.
     pub frame_budget_ms: Option<f32>,
     key: Vec<u32>,
+    /// When the picture last began anew, and whether it does so all the time (a print that grows): then one sample per
+    /// frame keeps it smooth.
+    began: Option<Instant>,
+    restless: bool,
     last_move: Option<Instant>,
     /// The next row slice of the pass in progress (0 = between passes).
     slice: u32,
@@ -502,6 +508,8 @@ impl Viewport {
             denoise: true,
             frame_budget_ms: None,
             key: Vec::new(),
+            began: None,
+            restless: false,
             last_move: None,
             slice: 0,
             pass: (1, 1),
@@ -567,6 +575,7 @@ impl Viewport {
         vec![
             scene.id() as u32,
             scene.version() as u32,
+            scene.grown() as u32,
             c.yaw.to_bits(),
             c.pitch.to_bits(),
             c.zoom.to_bits(),
@@ -714,7 +723,10 @@ impl Viewport {
         }
         if key != self.key {
             self.key = key;
+            self.restless = self.began.replace(now).is_some_and(|t| now - t < RESTLESS);
             self.reset_progress();
+        } else if self.began.is_none_or(|t| now - t >= RESTLESS) {
+            self.restless = false;
         }
         if scene.id() != self.cost_scene {
             // Another print costs differently: start over at one sample per frame.
@@ -758,7 +770,7 @@ impl Viewport {
             (Job { refilter: true, ..base }, Work { spp: 0, slices: 1, px: self.trace_pixels(), scene: scene.id() })
         } else {
             if self.slice == 0 {
-                self.pass = self.plan(interactive);
+                self.pass = if self.restless { (1, 1) } else { self.plan(interactive) };
             }
             let (slices, batch) = self.pass;
             let spp = batch.min(self.max_samples - self.samples).max(1);

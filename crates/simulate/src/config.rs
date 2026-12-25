@@ -97,20 +97,39 @@ pub struct Printer {
     pub input_shaper: InputShaper,
     /// Mass of the heated bed in grams.
     pub bed_mass_g: f32,
+    /// Mass of the print head with what moves along with it, in grams.
+    pub head_mass_g: f32,
+    /// Friction of the guides of an axis, in N: the nozzle trails, and stops short when an axis turns round.
+    pub guide_friction_n: f32,
     /// How far the firmware's pressure advance is off, in seconds of extrusion.
     pub pressure_advance_error_s: f32,
+    /// How well pressure advance follows the melt, which needs less pressure than in proportion for a fast flow: 0 is one
+    /// number for all flows, as in Klipper and Marlin, 1 the whole curve; `None` takes what the printer in the file does.
+    pub advance_curve: Option<f32>,
+    /// Length of the tube between the drive gear and the hot end, in mm; 0 for a direct drive.
+    pub bowden_mm: f32,
+    /// Play of the belts: way that is lost when an axis turns round, in mm.
+    pub backlash_mm: f32,
     /// Wobble of the drive gear around the motor shaft, as a fraction of the flow.
     pub feeder_eccentricity: f32,
     /// Circumference of the drive gear, in mm.
     pub feeder_circumference_mm: f32,
+    /// Ripple of the drive gear's teeth, as a fraction of the flow.
+    pub gear_ripple: f32,
     /// How much the filament diameter varies along its length, as a fraction.
     pub filament_drift: f32,
+    /// How wet the filament is, 0 to 1.
+    pub filament_wetness: f32,
     /// Amplitude of the nozzle's slow up and down wandering, in mm.
     pub z_wobble_mm: f32,
     /// Lead screw pitch in mm.
     pub z_pitch_mm: f32,
     /// Layer-to-layer error of the nozzle height, in mm.
     pub z_repeatability_mm: f32,
+    /// How far the heated bed bends up and down over the print, in mm.
+    pub bed_unevenness_mm: f32,
+    /// How far the nozzle starts above the height the file means, in mm; below 0 it squeezes the first layer.
+    pub first_layer_offset_mm: f32,
     /// Air temperature around the print, °C.
     pub ambient_c: f32,
     /// Air temperature inside an enclosure, °C; `None` takes [`Printer::ambient_c`].
@@ -133,13 +152,23 @@ impl Default for Printer {
             y: Axis { frequency_hz: 38.0, damping: 0.1 },
             input_shaper: InputShaper::default(),
             bed_mass_g: 900.0,
-            pressure_advance_error_s: 0.001,
+            head_mass_g: 400.0,
+            guide_friction_n: 0.5,
+            // About a tenth of the lag: Bambu Lab's calibration scatters by 10 % (its wiki).
+            pressure_advance_error_s: 0.003,
+            advance_curve: None,
+            bowden_mm: 0.0,
+            backlash_mm: 0.008,
             feeder_eccentricity: 0.004,
             feeder_circumference_mm: 23.0,
+            gear_ripple: 0.003,
             filament_drift: 0.006,
+            filament_wetness: 0.0,
             z_wobble_mm: 0.01,
             z_pitch_mm: 8.0,
             z_repeatability_mm: 0.005,
+            bed_unevenness_mm: 0.02,
+            first_layer_offset_mm: -0.01,
             ambient_c: 25.0,
             chamber_c: None,
             nozzle_c: None,
@@ -170,6 +199,12 @@ pub struct Effects {
     pub collapse: f32,
     /// Thin threads left across travels.
     pub stringing: f32,
+    /// Steep overhangs curling up at their edge.
+    pub curling: f32,
+    /// Thin walls that are still warm giving way under the nozzle, and the lumps that grow from it.
+    pub soft_walls: f32,
+    /// Wall lines drawn sideways by hot lines beside them that shrink as they set.
+    pub wall_pull: f32,
     /// The print curling off the bed as it cools.
     pub warping: f32,
     /// Shine and its variation over the surface.
@@ -187,6 +222,9 @@ impl Default for Effects {
             sagging: 1.0,
             collapse: 1.0,
             stringing: 1.0,
+            curling: 1.0,
+            soft_walls: 1.0,
+            wall_pull: 1.0,
             warping: 1.0,
             gloss: 1.0,
         }
@@ -195,7 +233,7 @@ impl Default for Effects {
 
 impl Effects {
     /// The strength of every effect, in table order.
-    pub fn all(self) -> [f32; 10] {
+    pub fn all(self) -> [f32; 13] {
         [
             self.ghosting,
             self.flow,
@@ -205,6 +243,9 @@ impl Effects {
             self.sagging,
             self.collapse,
             self.stringing,
+            self.curling,
+            self.soft_walls,
+            self.wall_pull,
             self.warping,
             self.gloss,
         ]
@@ -213,6 +254,52 @@ impl Effects {
     /// Whether every effect is off.
     pub fn is_neutral(&self) -> bool {
         self.all().iter().all(|strength| *strength == 0.0)
+    }
+}
+
+/// How thin, warm walls behave under the nozzle, and how finely their heat is followed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Walls {
+    /// Factor on how far a warm wall gives way.
+    pub softness: f32,
+    /// Force the nozzle puts on plastic that stands in its way, in N per mm of its height.
+    pub nozzle_push_n_mm: f32,
+    /// How far plastic may stand up before the nozzle tears it off, as a share of the layer height.
+    pub tears_at: f32,
+    /// Share of the surplus plastic that runs out past the end of a line or a sharp turn.
+    pub end_bulge: f32,
+    /// Volume the plastic loses from the nozzle until it sets, as a fraction.
+    pub melt_shrink: f32,
+    /// Share of that loss that draws the line beside it sideways, where the layer below holds firmly.
+    pub pull_share: f32,
+    /// Size of the cells in which heat is followed, in mm.
+    pub heat_cell_mm: f32,
+}
+
+impl Default for Walls {
+    fn default() -> Self {
+        Self { softness: 1.0, nozzle_push_n_mm: 15.0, tears_at: 0.25, end_bulge: 0.5, melt_shrink: 0.08, pull_share: 0.5, heat_cell_mm: 0.6 }
+    }
+}
+
+/// The air around a filament that hangs free, and how finely it is followed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AirFlow {
+    /// Speed of the air from the part fan at the nozzle, in m/s at full speed.
+    pub part_fan_m_s: f32,
+    /// Speed of the air from the big fan at the side of the print, in m/s at full speed.
+    pub side_fan_m_s: f32,
+    /// How much the chamber's fan stirs the air, in m/s at full speed.
+    pub chamber_fan_m_s: f32,
+    /// Length of the pieces a free filament is made of, in mm.
+    pub link_mm: f32,
+}
+
+impl Default for AirFlow {
+    fn default() -> Self {
+        Self { part_fan_m_s: 3.0, side_fan_m_s: 1.5, chamber_fan_m_s: 0.2, link_mm: 0.5 }
     }
 }
 
@@ -230,6 +317,10 @@ pub struct SimConfig {
     pub seed: u64,
     /// The printer.
     pub printer: Printer,
+    /// Thin, warm walls.
+    pub walls: Walls,
+    /// The air around what hangs free.
+    pub air: AirFlow,
     /// Per-material overrides, by filament name ("PLA"); a name the materials do not know is allowed.
     pub materials: BTreeMap<String, MaterialOverride>,
     /// The effects and their strengths.
@@ -244,6 +335,8 @@ impl Default for SimConfig {
             method: Method::default(),
             seed: 1,
             printer: Printer::default(),
+            walls: Walls::default(),
+            air: AirFlow::default(),
             materials: BTreeMap::new(),
             effects: Effects::default(),
         }
@@ -547,9 +640,18 @@ impl SimConfig {
             "printer.input_shaper.mistuning" => Some(self.printer.input_shaper.mistuning),
             "printer.bed_mass_g" => Some(self.printer.bed_mass_g),
             "printer.pressure_advance_error_s" => Some(self.printer.pressure_advance_error_s),
+            "printer.advance_curve" => self.printer.advance_curve,
+            "printer.bowden_mm" => Some(self.printer.bowden_mm),
+            "printer.bed_unevenness_mm" => Some(self.printer.bed_unevenness_mm),
+            "printer.first_layer_offset_mm" => Some(self.printer.first_layer_offset_mm),
+            "printer.backlash_mm" => Some(self.printer.backlash_mm),
+            "printer.head_mass_g" => Some(self.printer.head_mass_g),
+            "printer.guide_friction_n" => Some(self.printer.guide_friction_n),
             "printer.feeder_eccentricity" => Some(self.printer.feeder_eccentricity),
             "printer.feeder_circumference_mm" => Some(self.printer.feeder_circumference_mm),
+            "printer.gear_ripple" => Some(self.printer.gear_ripple),
             "printer.filament_drift" => Some(self.printer.filament_drift),
+            "printer.filament_wetness" => Some(self.printer.filament_wetness),
             "printer.z_wobble_mm" => Some(self.printer.z_wobble_mm),
             "printer.z_pitch_mm" => Some(self.printer.z_pitch_mm),
             "printer.z_repeatability_mm" => Some(self.printer.z_repeatability_mm),
@@ -567,6 +669,20 @@ impl SimConfig {
             "effects.sagging" => Some(self.effects.sagging),
             "effects.collapse" => Some(self.effects.collapse),
             "effects.stringing" => Some(self.effects.stringing),
+            "effects.curling" => Some(self.effects.curling),
+            "effects.soft_walls" => Some(self.effects.soft_walls),
+            "effects.wall_pull" => Some(self.effects.wall_pull),
+            "walls.melt_shrink" => Some(self.walls.melt_shrink),
+            "walls.pull_share" => Some(self.walls.pull_share),
+            "walls.softness" => Some(self.walls.softness),
+            "walls.nozzle_push_n_mm" => Some(self.walls.nozzle_push_n_mm),
+            "walls.tears_at" => Some(self.walls.tears_at),
+            "walls.end_bulge" => Some(self.walls.end_bulge),
+            "walls.heat_cell_mm" => Some(self.walls.heat_cell_mm),
+            "air.part_fan_m_s" => Some(self.air.part_fan_m_s),
+            "air.side_fan_m_s" => Some(self.air.side_fan_m_s),
+            "air.chamber_fan_m_s" => Some(self.air.chamber_fan_m_s),
+            "air.link_mm" => Some(self.air.link_mm),
             "effects.warping" => Some(self.effects.warping),
             "effects.gloss" => Some(self.effects.gloss),
             _ => None,
@@ -587,9 +703,18 @@ impl SimConfig {
             "printer.input_shaper.mistuning" => self.printer.input_shaper.mistuning = v,
             "printer.bed_mass_g" => self.printer.bed_mass_g = v,
             "printer.pressure_advance_error_s" => self.printer.pressure_advance_error_s = v,
+            "printer.advance_curve" => self.printer.advance_curve = Some(v),
+            "printer.bowden_mm" => self.printer.bowden_mm = v,
+            "printer.bed_unevenness_mm" => self.printer.bed_unevenness_mm = v,
+            "printer.first_layer_offset_mm" => self.printer.first_layer_offset_mm = v,
+            "printer.backlash_mm" => self.printer.backlash_mm = v,
+            "printer.head_mass_g" => self.printer.head_mass_g = v,
+            "printer.guide_friction_n" => self.printer.guide_friction_n = v,
             "printer.feeder_eccentricity" => self.printer.feeder_eccentricity = v,
             "printer.feeder_circumference_mm" => self.printer.feeder_circumference_mm = v,
+            "printer.gear_ripple" => self.printer.gear_ripple = v,
             "printer.filament_drift" => self.printer.filament_drift = v,
+            "printer.filament_wetness" => self.printer.filament_wetness = v,
             "printer.z_wobble_mm" => self.printer.z_wobble_mm = v,
             "printer.z_pitch_mm" => self.printer.z_pitch_mm = v,
             "printer.z_repeatability_mm" => self.printer.z_repeatability_mm = v,
@@ -607,6 +732,20 @@ impl SimConfig {
             "effects.sagging" => self.effects.sagging = v,
             "effects.collapse" => self.effects.collapse = v,
             "effects.stringing" => self.effects.stringing = v,
+            "effects.curling" => self.effects.curling = v,
+            "effects.soft_walls" => self.effects.soft_walls = v,
+            "effects.wall_pull" => self.effects.wall_pull = v,
+            "walls.melt_shrink" => self.walls.melt_shrink = v,
+            "walls.pull_share" => self.walls.pull_share = v,
+            "walls.softness" => self.walls.softness = v,
+            "walls.nozzle_push_n_mm" => self.walls.nozzle_push_n_mm = v,
+            "walls.tears_at" => self.walls.tears_at = v,
+            "walls.end_bulge" => self.walls.end_bulge = v,
+            "walls.heat_cell_mm" => self.walls.heat_cell_mm = v,
+            "air.part_fan_m_s" => self.air.part_fan_m_s = v,
+            "air.side_fan_m_s" => self.air.side_fan_m_s = v,
+            "air.chamber_fan_m_s" => self.air.chamber_fan_m_s = v,
+            "air.link_mm" => self.air.link_mm = v,
             "effects.warping" => self.effects.warping = v,
             "effects.gloss" => self.effects.gloss = v,
             _ => return false,

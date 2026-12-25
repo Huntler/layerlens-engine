@@ -3,7 +3,7 @@
 use layerlens_beads::{Part, trace};
 use rayon::prelude::*;
 
-use crate::defects::limits;
+use crate::defects::{fallen, limits};
 use crate::{Finding, Kind, Severity, v3};
 
 /// Heights of the eye above the horizon to try, radians, and how many directions around.
@@ -49,7 +49,9 @@ pub fn look(looks: &Looks, parts: &[Part], finding: &mut Finding) {
         for &d in looks.0.iter().filter(|d| at[2] + EYE * d[2] >= 1.0) {
             let side = v3::unit([-d[1], d[0], 1e-6]);
             let spots = [0.0, 0.7, -0.7].map(|s| v3::along(at, side, s));
-            let free = spots.iter().filter(|p| sees(parts, **p, v3::along(**p, d, 400.0), START)).count();
+            let open = |p: [f32; 3]| sees(parts, p, v3::along(p, d, 400.0), START);
+            // The points beside it may lie on the other side of a wall already.
+            let free = if open(at) { 1 + spots[1..].iter().filter(|p| open(**p)).count() } else { 0 };
             let score = free as f32 + 0.9 * v3::dot(d, finding.facing).abs();
             if score > best.0 {
                 best = (score, d, free);
@@ -62,15 +64,21 @@ pub fn look(looks: &Looks, parts: &[Part], finding: &mut Finding) {
     if finding.hidden {
         if let Some((at, (_, view, _))) = finding.spots.iter().map(|at| (*at, best(*at))).find(|(_, b)| b.2 > 0) {
             (finding.at, finding.view, finding.hidden) = (at, view, false);
-        } else if finding.kind != Kind::Fallen || finding.length < 200.0 {
+        } else if !finding.kind.within() && (finding.kind != Kind::Fallen || finding.length < 200.0) {
             finding.severity = finding.severity.less();
         }
     }
-    // Threads are one finding for the whole print: the share that is seen counts, and it is never better than
-    // hidden.
-    if finding.kind == Kind::Strings && !finding.hidden && !finding.spots.is_empty() {
+    // Threads are one finding for the whole print, and fallen lines may lie in a hollow of the part: the share that is seen counts,
+    // and it is never better than hidden. A lot of fallen plastic is bad wherever it lies.
+    let shared = finding.kind == Kind::Strings || finding.kind == Kind::Fallen && finding.length < 200.0;
+    if shared && !finding.hidden && !finding.spots.is_empty() {
         let seen = finding.spots.iter().filter(|at| best(**at).2 > 0).count() as f32 / finding.spots.len() as f32;
-        let severity = Severity::of(finding.value * seen, limits(finding.kind)).unwrap_or(Severity::Minor);
+        let severity = if finding.kind == Kind::Fallen {
+            fallen(finding.value, finding.length * seen)
+        } else {
+            Severity::of(finding.value * seen, limits(finding.kind))
+        };
+        let severity = severity.unwrap_or(Severity::Minor);
         finding.severity = finding.severity.min(severity.max(finding.severity.less()));
     }
 }

@@ -407,7 +407,8 @@ fn print_shade(h: Hit, p: vec3<f32>, rd: vec3<f32>, bounce: u32, rng: ptr<functi
         s.albedo = time_ramp(layers[iz].z);
     } else if (flags & F_BY_FINDING) != 0u {
         s.albedo = finding_color((beads[h.mat * 10u + 8u] >> 12u) & 3u);
-    } else if bounce == 0u && P.setting.x == 0u && h.face != 3u {
+    } else if bounce == 0u && P.setting.x == 0u && h.face != 3u && !(fil == 15u && feature == 11u) {
+        // (The nozzle of a growing print is no plastic: nothing shines through it.)
         let inward = -h.n;
         s.albedo = inward_color(p + inward * 0.004, inward, fil, rng);
     } else {

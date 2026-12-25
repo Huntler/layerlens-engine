@@ -1,4 +1,4 @@
-//! What gravity and the plastic's own volume do to a fresh surface: bridges and overhangs sag, and solid tops rise
+//! What gravity and the plastic's own volume do to a fresh surface: overhanging edges sag, and solid tops rise
 //! where there is more plastic than room and sink where there is less.
 
 use std::borrow::Cow;
@@ -16,22 +16,17 @@ use crate::rng;
 const CELL: f32 = 0.2;
 /// Height errors below this are not worth a cut, mm.
 const TOLERANCE: f32 = 0.006;
-/// A bead with this much of its width on the layer below stands firm, with this little it hangs.
+/// A bead with this much of its width on the layer below stands firm.
 const FIRM: f32 = 0.8;
-const HANGS: f32 = 0.2;
-/// Sag in the middle of a 10 mm bridge, mm; it grows with the span to the power of 4/3 (estimated).
-const BRIDGE: f32 = 0.2;
-/// Share of it that is up to the single line (estimated).
-const LUCK: f32 = 0.5;
-/// Droop of a line with nothing below against the line that carries it, in layer heights (estimated).
+/// Droop of the edge of a line that has nothing below, in layer heights (estimated).
 const DROOP: f32 = 0.3;
 /// How much further a line droops where it comes loose, and how long such stretches are, mm (estimated).
 const LOOSE: f32 = 8.0;
 const LOOSE_MM: f64 = 6.0;
+/// The end of a line that a free strand hangs on is held by it over this length, mm (estimated).
+const HELD_MM: f32 = 2.0;
 /// Share of the sag that the next layer takes over: it lies on cold plastic (estimated).
 const KEEPS: f32 = 0.6;
-/// Plastic is looked for this many layers below a line that hangs.
-const DEEP: usize = 8;
 /// Deeper than this nothing sags that is still held, mm.
 const DEEPEST: f32 = 3.0;
 /// Cells of the volume balance, in picture cells.
@@ -53,7 +48,7 @@ pub(crate) struct Picture<T> {
 
 impl<T: Copy + Default> Picture<T> {
     /// Empty, around everything in `beads`.
-    pub fn around(beads: &[Bead]) -> Self {
+    pub fn around<'a>(beads: impl IntoIterator<Item = &'a Bead>) -> Self {
         let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for b in beads {
             let r = b.width[0].max(b.width[1]);
@@ -64,7 +59,7 @@ impl<T: Copy + Default> Picture<T> {
                 }
             }
         }
-        if beads.is_empty() {
+        if low[0] > high[0] {
             return Picture { low: [0.0; 2], size: [0; 2], cells: Vec::new() };
         }
         let size = [0, 1].map(|k| ((high[k] - low[k]) / CELL) as usize + 1);
@@ -190,20 +185,13 @@ struct Look {
     held: f32,
     /// Way since the start of the layer, mm.
     way: f32,
-    /// Whether the path comes here from the look before without a gap.
-    on: bool,
-    /// How far it sinks by itself, and how far it may before it meets plastic, mm.
+    /// How far it sinks by itself, mm.
     own: f32,
-    room: f32,
-    /// How far a bridge would sink if it were no bridge but held by the line beside it, mm.
-    beside: f32,
-    /// Hangs between two held ends: not carried by the line beside it.
-    bridge: bool,
     drop: f32,
 }
 
-/// Lets bridges and overhanging edges sag. A line on sunken plastic sinks after it, less with every layer, and a line
-/// that hangs in the air goes down with the line beside it.
+/// Lets overhanging edges sag. A line on sunken plastic sinks after it, less with every layer. What hangs free is not looked at
+/// here: it has fallen or sagged as a filament already.
 pub(crate) fn sag(print: BeadPrint, warmth: &Warmth, cfg: &SimConfig) -> BeadPrint {
     let seen: Vec<Option<Vec<Look>>> = (0..print.layers.len())
         .into_par_iter()
@@ -222,7 +210,7 @@ pub(crate) fn sag(print: BeadPrint, warmth: &Warmth, cfg: &SimConfig) -> BeadPri
         let looks = seen.or_else(|| under.as_ref().map(|_| looks(source, None)));
         match looks {
             Some(mut looks) if !looks.is_empty() => {
-                under = sink(source, &mut looks, under.as_ref(), false);
+                under = sink(source, &mut looks, under.as_ref());
                 lower(source, &looks, &mut beads);
             }
             _ => {
@@ -245,7 +233,7 @@ pub(crate) fn sag_layer(
     cfg: &SimConfig,
 ) -> Option<Vec<Bead>> {
     let mut looks = hanging(beads, l, layers, &|k| below(k).into(), melt, cfg)?;
-    sink(beads, &mut looks, None, true)?;
+    sink(beads, &mut looks, None)?;
     let mut out = Vec::with_capacity(beads.len() * 5 / 4);
     lower(beads, &looks, &mut out);
     Some(out)
@@ -267,7 +255,7 @@ fn hanging<'a>(
     }
     let paint = |l: usize| {
         let layer = below(l);
-        let mut ground: Picture<bool> = Picture::around(&layer);
+        let mut ground: Picture<bool> = Picture::around(layer.iter());
         layer.iter().filter(|b| !fallen(b)).for_each(|b| ground.paint(b, true, |c, _| *c = true));
         ground
     };
@@ -275,20 +263,7 @@ fn hanging<'a>(
     if looks.iter().all(|k| k.held >= FIRM) {
         return None;
     }
-    let [top, h] = layers[l];
-    for (depth, deeper) in (0..l).rev().enumerate().take(DEEP) {
-        if depth == 0 || looks.iter().all(|k| k.held >= HANGS || k.room.is_finite()) {
-            continue; // the layer right below is what `held` is about
-        }
-        let ground = paint(deeper);
-        for k in looks.iter_mut().filter(|k| k.held < HANGS && k.room.is_infinite() && ground.at(k.at[0], k.at[1])) {
-            k.room = (top - h - layers[deeper][0]).max(0.0);
-        }
-    }
-    // Below all plastic there is the plate.
-    for k in looks.iter_mut().filter(|k| k.held < FIRM) {
-        k.room = k.room.min((top - h).max(0.0));
-    }
+    let h = layers[l][1];
     let (soft, sinks) = melt;
     let seed = SAG ^ ((l as u64) << 20);
     for k in looks.iter_mut().filter(|k| k.held < FIRM) {
@@ -298,46 +273,52 @@ fn hanging<'a>(
         let loose = (rng::noise1(cfg.seed, seed ^ 0xF000, f64::from(k.way) / LOOSE_MM) - 0.6).max(0.0) / 0.4 * LOOSE * (1.0 - k.held / FIRM);
         k.own = cfg.effects.sagging * DROOP * h * (FIRM - k.held) / FIRM * (uneven + loose) * (1.0 + soft[i]) * sinks[i];
     }
-    bridges(&mut looks, |bead| {
-        // Most lines of a bridge hang about the same, a few much lower.
-        let luck = -rng::unit(rng::hash(cfg.seed, SAG + 1, l as u64, u64::from(bead))).max(0.02).ln();
-        cfg.effects.sagging * sinks[bead as usize] * (1.0 - LUCK + LUCK * luck)
-    });
+    hold(&mut looks, sinks);
     Some(looks)
+}
+
+/// A line that goes on as a free strand does not sink away from it: the strand has been followed on its own and its ends are where
+/// this line is.
+fn hold(looks: &mut [Look], sinks: &[f32]) {
+    let n = looks.len();
+    let far = |a: &Look, b: &Look| (a.at[0] - b.at[0]).hypot(a.at[1] - b.at[1]);
+    let mut pass = |order: &mut dyn Iterator<Item = usize>| {
+        let (mut last, mut since) = (None::<usize>, f32::INFINITY);
+        for k in order {
+            // Two beads that do not touch are two lines.
+            let step = last.map_or(f32::INFINITY, |l| far(&looks[l], &looks[k]));
+            let joined = last.is_some_and(|l| looks[l].bead == looks[k].bead || step < 0.05);
+            since = if sinks[looks[k].bead as usize] == 0.0 {
+                0.0
+            } else if joined {
+                since + step
+            } else {
+                f32::INFINITY
+            };
+            looks[k].own *= (since / HELD_MM).min(1.0);
+            last = Some(k);
+        }
+    };
+    pass(&mut (0..n));
+    pass(&mut (0..n).rev());
 }
 
 /// Looks along every bead that can sag, about every half millimetre, both ends included. Without a `ground` all is held.
 fn looks(beads: &[Bead], ground: Option<&Picture<bool>>) -> Vec<Look> {
     let mut out = Vec::with_capacity(beads.len() * 3);
     let mut way = 0.0;
-    let mut end = [f32::INFINITY; 3];
     for (i, b) in beads.iter().enumerate().filter(|(_, b)| sags(b.feature) && !fallen(b)) {
         let d = [b.b[0] - b.a[0], b.b[1] - b.a[1]];
         let len = d[0].hypot(d[1]);
         if len <= 0.0 {
             continue;
         }
-        let on = (b.a[0] - end[0]).hypot(b.a[1] - end[1]) < 0.05;
-        end = b.b;
         let n = (len / 0.5).ceil().max(1.0) as usize;
         for k in 0..=n {
             let f = k as f32 / n as f32;
             let held = ground.map_or(1.0, |g| beside(b, f, &[-0.36, -0.18, 0.0, 0.18, 0.36]).filter(|p| g.at(p[0], p[1])).count() as f32 / 5.0);
             let at = [b.a[0] + d[0] * f, b.a[1] + d[1] * f];
-            let room = f32::INFINITY;
-            out.push(Look {
-                bead: i as u32,
-                f,
-                at,
-                held,
-                way: way + len * f,
-                on: k > 0 || on,
-                own: 0.0,
-                room,
-                beside: 0.0,
-                bridge: false,
-                drop: 0.0,
-            });
+            out.push(Look { bead: i as u32, f, at, held, way: way + len * f, own: 0.0, drop: 0.0 });
         }
         way += len;
     }
@@ -352,39 +333,9 @@ fn beside(b: &Bead, f: f32, offsets: &[f32]) -> impl Iterator<Item = [f32; 2]> {
     offsets.iter().map(move |o| [x - d[1] / len * o * w, y + d[0] / len * o * w])
 }
 
-/// Sets the sag of every stretch that hangs between two held ends; a stretch with a loose end already droops.
-/// `sinks` is how much further than usual the stretch that begins with a bead sinks.
-fn bridges(looks: &mut [Look], sinks: impl Fn(u32) -> f32) {
-    let mut from = 0;
-    while from < looks.len() {
-        if looks[from].held >= HANGS {
-            from += 1;
-            continue;
-        }
-        let mut to = from + 1;
-        while to < looks.len() && looks[to].held < HANGS && looks[to].on {
-            to += 1;
-        }
-        let held_before = from > 0 && looks[from].on;
-        let held_after = to < looks.len() && looks[to].on;
-        if held_before && held_after {
-            let (a, b) = (looks[from - 1].way, looks[to].way);
-            let span = b - a;
-            let deep = BRIDGE * (span / 10.0).powf(4.0 / 3.0) * sinks(looks[from].bead);
-            for k in &mut looks[from..to] {
-                let x = (k.way - a) / span.max(1e-6);
-                k.beside = k.own;
-                k.own = 4.0 * x * (1.0 - x) * deep;
-                k.bridge = true;
-            }
-        }
-        from = to;
-    }
-}
-
 /// Follows a layer in the order it is laid and says how far every look ends up below its place. Gives the picture the
-/// next layer stands on, or none when nothing sank. `fused`: a bridge beside a line that is there already hangs on it too.
-fn sink(beads: &[Bead], looks: &mut [Look], under: Option<&Picture<f32>>, fused: bool) -> Option<Picture<f32>> {
+/// next layer stands on, or none when nothing sank.
+fn sink(beads: &[Bead], looks: &mut [Look], under: Option<&Picture<f32>>) -> Option<Picture<f32>> {
     let mut now: Picture<f32> = Picture::around(beads);
     let mut sunk = false;
     let mut from = 0;
@@ -398,14 +349,7 @@ fn sink(beads: &[Bead], looks: &mut [Look], under: Option<&Picture<f32>>, fused:
                 if n > 0 { sum / n as f32 } else { 0.0 }
             };
             let below = under.map_or(0.0, |u| KEEPS * mean(u, &[-0.36, 0.0, 0.36]));
-            let carried = if k.held < HANGS && !k.bridge { mean(&now, &[-0.9, 0.9]) } else { 0.0 };
-            let mut own = k.own;
-            if fused && k.bridge {
-                // The firmer of the two sides counts.
-                let sides = beside(b, k.f, &[-0.9, 0.9]).map(|p| now.get(p[0], p[1])).filter(|v| *v > 0.0);
-                own = own.min(sides.fold(f32::INFINITY, f32::min) - 1.0 + k.beside);
-            }
-            k.drop = (below.max(carried) + own).min(k.room).min(DEEPEST);
+            k.drop = (below + k.own).min(DEEPEST);
             if k.drop < TOLERANCE {
                 k.drop = 0.0;
             }
@@ -432,6 +376,13 @@ pub(crate) fn on_plate(b: &mut Bead) {
     }
 }
 
+/// A line that sinks comes to rest on the plate.
+fn rest(b: &mut Bead) {
+    for (p, h) in [&mut b.a, &mut b.b].into_iter().zip(b.height) {
+        p[2] = p[2].max(0.5 * h);
+    }
+}
+
 /// Lays the beads as deep as the looks say.
 fn lower(beads: &[Bead], looks: &[Look], out: &mut Vec<Bead>) {
     let mut samples = Vec::new();
@@ -448,7 +399,7 @@ fn lower(beads: &[Bead], looks: &[Look], out: &mut Vec<Bead>) {
         } else {
             bend(b, &samples, out)
         }
-        out[from..].iter_mut().for_each(on_plate);
+        out[from..].iter_mut().for_each(rest);
     }
 }
 
@@ -461,7 +412,7 @@ pub(crate) fn tops(print: BeadPrint, cfg: &SimConfig) -> BeadPrint {
             return None;
         }
         // Volume and covered area, in coarse cells.
-        let mut volume: Picture<f32> = Picture::around(beads);
+        let mut volume: Picture<f32> = Picture::around(beads.iter().filter(|b| !fallen(b)));
         for b in beads.iter().filter(|b| !fallen(b)) {
             let (w, h) = ((b.width[0] + b.width[1]) * 0.5, (b.height[0] + b.height[1]) * 0.5);
             let all = (w - 0.2146 * h).max(0.0) * h * (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
@@ -545,6 +496,8 @@ mod tests {
             layer_starts: starts,
             layers: (0..layers.len()).map(|l| [(l + 1) as f32 * 0.2, 0.2]).collect(),
             layer_time: vec![10.0; layers.len()],
+            bonds: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -552,54 +505,20 @@ mod tests {
         Warmth { soft: vec![0.0; n], above: vec![0.0; n], sinks: vec![1.0; n] }
     }
 
-    /// Two piers 2 mm wide and `gap` apart, with one line across, 10 mm above the plate.
-    fn bridge(gap: f32) -> f32 {
-        let pier = |x: f32| (0..6).map(move |i| line([x + i as f32 * 0.4, -2.0], [x + i as f32 * 0.4, 2.0], 0, Feature::InnerWall));
-        let mut p = print(&[pier(0.0).chain(pier(2.0 + gap)).collect(), vec![line([0.2, 0.0], [3.8 + gap, 0.0], 1, Feature::Bridge)]]);
-        p.layers.iter_mut().for_each(|l| l[0] += 10.0);
-        p.beads.iter_mut().for_each(|b| (b.a[2], b.b[2]) = (b.a[2] + 10.0, b.b[2] + 10.0));
-        let n = p.beads.len();
-        let out = sag(p, &cold(n), &SimConfig::default());
-        let top = out.layer(1);
-        assert!(top.windows(2).all(|w| w[0].b == w[1].a), "cracks");
-        assert!((top[0].a[2] - 10.3).abs() < 1e-3, "the held end moved");
-        10.3 - top.iter().map(|b| b.b[2]).fold(f32::INFINITY, f32::min)
-    }
-
-    #[test]
-    fn long_bridges_sag_more_but_not_for_ever() {
-        let (short, long, endless) = (bridge(4.0), bridge(25.0), bridge(400.0));
-        assert!(short > 0.01 && short < 0.15, "{short}");
-        assert!(long > 0.5 && long < 1.2, "{long}");
-        assert!(endless <= DEEPEST + 1e-3, "{endless}");
-    }
-
-    /// Three lines side by side in the air beyond the edge of a block, and the same again on top of them.
+    /// A line that lies half over the edge of a block, one a little less, and the same again on top of them.
     #[test]
     fn an_overhang_sinks_further_out_and_the_next_layer_recovers() {
         let row = |y: f32, l| line([0.0, y], [30.0, y], l, Feature::OuterWall);
         let block = |l| (0..6).map(move |i| row(-0.4 * i as f32, l));
-        let out = |l| block(l).chain((1..4).map(move |i| row(0.4 * i as f32, l)));
-        let p = print(&[block(0).collect(), out(1).collect(), out(2).collect()]);
-        let done = sag(p.clone(), &cold(p.beads.len()), &SimConfig::default());
-        let drop = |l: usize, y: f32| {
-            let at: Vec<f32> = done.layer(l).iter().filter(|b| (b.a[1] - y).abs() < 0.01).map(|b| l as f32 * 0.2 + 0.1 - b.b[2]).collect();
-            at.iter().sum::<f32>() / at.len() as f32
+        let drop = |out: f32, l: usize| {
+            let p = print(&[block(0).collect(), vec![row(out, 1)], vec![row(out, 2)]]);
+            let done = sag(p.clone(), &cold(p.beads.len()), &SimConfig::default());
+            let beads = done.layer(l);
+            beads.iter().map(|b| l as f32 * 0.2 + 0.1 - b.b[2]).sum::<f32>() / beads.len() as f32
         };
-        assert_eq!(drop(1, 0.0), 0.0);
-        assert!(drop(1, 0.8) > 0.04 && drop(1, 1.2) > drop(1, 0.8) + 0.03, "{} {}", drop(1, 0.8), drop(1, 1.2));
-        assert!(drop(2, 1.2) > 0.02 && drop(2, 1.2) < drop(1, 1.2), "{}", drop(2, 1.2));
-    }
-
-    #[test]
-    fn a_bridge_lies_down_on_what_is_close_below() {
-        let floor =
-            |l| (0..30).map(move |i| line([0.0, i as f32 * 0.4 - 6.0], [24.0, i as f32 * 0.4 - 6.0], l, Feature::InnerWall)).collect::<Vec<_>>();
-        let piers = [1.0, 23.0].map(|x| line([x, -2.0], [x, 2.0], 1, Feature::InnerWall)).to_vec();
-        let p = print(&[floor(0), piers, vec![line([1.0, 0.0], [23.0, 0.0], 2, Feature::Bridge)]]);
-        let done = sag(p.clone(), &cold(p.beads.len()), &SimConfig::default());
-        let low = done.layer(2).iter().map(|b| b.b[2]).fold(f32::INFINITY, f32::min);
-        assert!((0.299..0.35).contains(&low), "{low}");
+        assert_eq!(drop(0.0, 1), 0.0);
+        assert!(drop(0.2, 1) > 0.005 && drop(0.3, 1) > drop(0.2, 1), "{} {}", drop(0.2, 1), drop(0.3, 1));
+        assert!(drop(0.3, 2) < drop(0.3, 1), "{}", drop(0.3, 2));
     }
 
     #[test]

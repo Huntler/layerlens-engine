@@ -16,19 +16,29 @@
 mod collapse;
 pub mod config;
 mod flow;
+mod ground;
 mod heat;
 mod lay;
 mod layer_lines;
+mod lean;
 pub mod materials;
 mod melt;
+mod nozzle;
 pub mod params;
 mod plan;
+pub mod polymer;
 mod process;
+mod profiles;
 mod ringing;
 pub mod run;
+mod strand;
+mod stress;
 mod strings;
 mod surface;
+mod thermal;
+mod trouble;
 mod warping;
+mod watch;
 
 pub use run::{Laying, simulate, simulate_live};
 
