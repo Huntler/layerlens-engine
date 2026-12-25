@@ -1,6 +1,6 @@
 //! Runs a search with the command line of Bambu Studio as a flatpak, for trying out the optimizer without the app.
 //!
-//! `cargo run --release -p layerlens-optimize --example search -- PROJECT.3mf PLATE TRIES SMOOTH STRENGTH TIME [KEY,KEY...]`
+//! `cargo run --release -p layerlens-optimize --example search -- PROJECT.3mf PLATE TRIES SMOOTH STRENGTH TIME SUPPORT [KEY,KEY...]`
 
 use layerlens_gcode::Cancel;
 use layerlens_optimize::{Event, Goals, Job, Project, Sliced, Slicer, optimize};
@@ -27,8 +27,8 @@ fn main() {
     let number = |i: usize, or: f32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(or);
     let project = Project::read(std::fs::read(&args[0]).expect("the file")).expect("a project");
     let mut job = Job { plate: number(1, 1.0) as u32, tries: number(2, 20.0) as u32, ..Default::default() };
-    job.goals = Goals { smooth: number(3, 1.0), strength: number(4, 0.3), time: number(5, 0.3) };
-    if let Some(keys) = args.get(6) {
+    job.goals = Goals { smooth: number(3, 1.0), strength: number(4, 0.3), time: number(5, 0.3), support: number(6, 0.3) };
+    if let Some(keys) = args.get(7) {
         job.keys = keys.split(',').map(String::from).collect();
     }
     let dir = std::env::temp_dir().join(format!("layerlens-search-{}", std::process::id()));

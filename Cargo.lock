@@ -740,6 +740,7 @@ dependencies = [
  "layerlens-simulate",
  "layerlens-toolpath",
  "log",
+ "quick-xml",
  "rayon",
  "serde_json",
  "thiserror",

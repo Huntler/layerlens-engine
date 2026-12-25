@@ -4,18 +4,22 @@
 //! `layerlens-simulate`, looks it over with `layerlens-inspect`, and learns from what came out what to try next.
 //!
 //! The search is Bayesian optimization: a Gaussian process guesses from the versions so far how good any other would be and
-//! how sure that is, and the next one is where the most is to be gained. A version costs seconds to minutes and there are up
-//! to ten settings, some of them a choice, so that a grid or an evolution would need far too many.
+//! how sure that is, and the next one is where the most is to be gained. A version costs seconds to minutes and there are many
+//! settings, some of them a choice, so that a grid or an evolution would need far too many.
+//!
+//! Supports are tried as well, everywhere or only where they are needed: a simulation without any shows where the print fails, and
+//! the faces there are painted for the slicer.
 //!
 //! [`optimize`] does it all. It does not know how to slice: that is a [`Slicer`], which the app brings along.
 #![deny(missing_docs)]
 
 mod gauss;
 mod measure;
+mod paint;
 mod settings;
 
 pub use measure::{Goals, Measures};
-pub use settings::{Project, ProjectError, Range, SETTINGS, Setting};
+pub use settings::{Project, ProjectError, Range, SETTINGS, Setting, Supports};
 
 use std::time::Instant;
 
@@ -23,7 +27,8 @@ use layerlens_gcode::{self as gcode, Cancel, Toolpaths};
 use layerlens_simulate::config::SimConfig;
 
 use gauss::{Dice, Gauss};
-use measure::measure;
+use measure::{Whole, fails, measure};
+use settings::{SUPPORTS, UNPAINTED};
 
 /// Slices projects.
 pub trait Slicer {
@@ -109,6 +114,8 @@ pub struct Trial {
 pub enum Event<'a> {
     /// It knows what it can change: the settings with their values now.
     Settings(&'a [(Setting, f64)]),
+    /// It looks where the print fails without supports.
+    Scouting,
     /// Only the lowest layers of so many are simulated while searching.
     Cut(usize, usize),
     /// It starts a version; how many there are at most, counting the checks at the end.
@@ -150,15 +157,17 @@ pub struct Found {
 struct Version {
     file: Vec<u8>,
     paths: Toolpaths,
-    time_s: f32,
+    whole: Whole,
 }
 
 struct Search<'a> {
     job: &'a Job,
-    project: &'a Project,
+    project: Project,
     slicer: &'a dyn Slicer,
     cancel: &'a Cancel,
     settings: Vec<(Setting, f64)>,
+    /// The supports the project has.
+    supports: Supports,
     /// The filament most of the print is made of.
     tool: usize,
     /// Simulate only up to this height, mm.
@@ -173,23 +182,30 @@ struct Search<'a> {
 pub fn optimize(project: &Project, job: &Job, slicer: &dyn Slicer, watch: &mut dyn FnMut(Event), cancel: &Cancel) -> Result<Found, Error> {
     let first = slice(slicer, project.bytes(), job.plate, cancel)?;
     let tool = main_tool(&first.paths);
-    let settings: Vec<(Setting, f64)> = project.settings(tool).into_iter().filter(|(s, _)| job.keys.iter().any(|k| k == s.key)).collect();
+    let mut settings: Vec<(Setting, f64)> = project.settings(tool).into_iter().filter(|(s, _)| job.keys.iter().any(|k| k == s.key)).collect();
+    let supports = project.supports();
+    if settings.iter().all(|(s, _)| s.key != SUPPORTS) {
+        settings.retain(|(s, _)| s.matters(supports));
+    }
     if settings.is_empty() {
         return Err(Error::NoSettings);
     }
-    watch(Event::Settings(&settings));
     let planned = job.tries.max(2) as usize + CHECKS;
     watch(Event::Trying(1, planned));
     let start = Instant::now();
-    let whole = measure(&first.paths, &job.config, job.seeds, first.time_s, cancel)?;
+    let whole = measure(&first.paths, &job.config, job.seeds, first.whole, cancel)?;
     let took = start.elapsed().as_secs_f32();
+    let props = scout(project, job, slicer, (&first, tool), settings, watch, cancel)?;
+    let settings = props.settings;
+    watch(Event::Settings(&settings));
     let now: Vec<f64> = settings.iter().map(|s| s.1).collect();
     let mut search = Search {
         job,
-        project,
+        project: props.project,
         slicer,
         cancel,
         settings,
+        supports,
         tool,
         upto: None,
         before: whole,
@@ -197,16 +213,68 @@ pub fn optimize(project: &Project, job: &Job, slicer: &dyn Slicer, watch: &mut d
         planned,
         dice: Dice(job.config.seed ^ 0x5EED),
     };
-    if let Some(layers) = lower(&first.paths, job.patience_s / took.max(1e-3)) {
+    let share = job.patience_s / took.max(1e-3);
+    if let Some(layers) = lower(&first.paths, share).and_then(|l| reaching(&first.paths, l, props.top)) {
         watch(Event::Cut(layers, first.paths.layers.len()));
         search.upto = Some(first.paths.layers[layers - 1].z_top);
-        search.before = measure(&cut(&first.paths, search.upto), &job.config, job.seeds, first.time_s, cancel)?;
+        search.before = measure(&cut(&first.paths, search.upto), &job.config, job.seeds, first.whole, cancel)?;
         search.trials[0].measures = Some(search.before);
     }
     watch(Event::Tried(&search.trials[0]));
     search.look_around(watch)?;
     search.learn(watch)?;
     search.finish(first, whole, watch)
+}
+
+/// What the look at the print without supports has shown.
+struct Props {
+    /// The project, painted if faces need support.
+    project: Project,
+    /// What can be tried with a use.
+    settings: Vec<(Setting, f64)>,
+    /// Height of the highest face that needs support, mm.
+    top: Option<f32>,
+}
+
+/// Finds out where the print fails without supports, and leaves out of `settings` what could only cost. `first`: the print as it is,
+/// and the filament most of it is made of.
+fn scout(
+    project: &Project,
+    job: &Job,
+    slicer: &dyn Slicer,
+    (first, tool): (&Version, usize),
+    mut settings: Vec<(Setting, f64)>,
+    watch: &mut dyn FnMut(Event),
+    cancel: &Cancel,
+) -> Result<Props, Error> {
+    let Some(k) = settings.iter().position(|(s, _)| s.key == SUPPORTS) else {
+        return Ok(Props { project: project.clone(), settings, top: None });
+    };
+    watch(Event::Scouting);
+    let supports = project.supports();
+    let spots = if supports == Supports::Off {
+        fails(&first.paths, &job.config, cancel)?
+    } else {
+        match slice(slicer, &project.with(&[(settings[k].0, 0.0)], tool)?, job.plate, cancel) {
+            Ok(bare) => fails(&bare.paths, &job.config, cancel)?,
+            Err(Error::Slicer(e)) => {
+                log::warn!("the slicer refused the print without supports: {e}");
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let paint = paint::paint(project.bytes(), job.plate, &spots);
+    log::info!("without supports the print fails at {} spots; faces to paint: {}", spots.len(), paint.is_some());
+    if spots.is_empty() && supports == Supports::Off && settings.iter().any(|(s, _)| !s.of_supports()) {
+        // Nothing falls, so supports would only cost.
+        settings.retain(|(s, _)| !s.of_supports());
+    } else if paint.is_none() && !supports.painted() {
+        settings[k].0 = settings[k].0.first_choices(UNPAINTED);
+    }
+    let top = paint.as_ref().map(|p| p.top);
+    let project = paint.map_or_else(|| project.clone(), |p| project.painted(p.files));
+    Ok(Props { project, settings, top })
 }
 
 /// Versions kept for the checks at the end.
@@ -232,7 +300,18 @@ impl Search<'_> {
             Range::Number { min, max, .. } => s.round(min + p.clamp(0.0, 1.0) * (max - min)),
             Range::Choice(_) => s.round(*p),
         };
-        self.settings.iter().zip(point).map(one).collect()
+        self.settle(self.settings.iter().zip(point).map(one).collect())
+    }
+
+    /// Leaves everything as it was that does nothing with the supports of this version: versions that differ only there are the same.
+    fn settle(&self, mut values: Vec<f64>) -> Vec<f64> {
+        let kind = self.settings.iter().position(|(s, _)| s.key == SUPPORTS).map_or(self.supports, |k| Supports::of(values[k]));
+        for (v, (s, before)) in values.iter_mut().zip(&self.settings) {
+            if !s.matters(kind) {
+                *v = *before;
+            }
+        }
+        values
     }
 
     fn choices(&self, k: usize) -> usize {
@@ -245,7 +324,7 @@ impl Search<'_> {
         let trial = match self.version(&values) {
             Ok(v) => {
                 let paths = cut(&v.paths, self.upto);
-                let measures = measure(&paths, &self.job.config, self.job.seeds, v.time_s, self.cancel)?;
+                let measures = measure(&paths, &self.job.config, self.job.seeds, v.whole, self.cancel)?;
                 Trial { cost: measures.cost(&self.before, &self.job.goals), measures: Some(measures), values }
             }
             Err(Error::Slicer(e)) => {
@@ -283,7 +362,9 @@ impl Search<'_> {
                 });
             }
             let values = self.stretch(&point);
-            self.try_out(values, watch)?;
+            if self.trials.iter().all(|t| t.values != values) {
+                self.try_out(values, watch)?;
+            }
         }
         Ok(())
     }
@@ -364,6 +445,7 @@ impl Search<'_> {
             let back = |k: usize| {
                 let mut v = values.clone();
                 v[k] = self.settings[k].1;
+                let v = self.settle(v);
                 (guess(&v), v)
             };
             let changed = (0..values.len()).filter(|k| values[*k] != self.settings[*k].1);
@@ -397,7 +479,7 @@ impl Search<'_> {
                 Err(Error::Slicer(_)) => continue,
                 v => v?,
             };
-            let measures = measure(&version.paths, &self.job.config, self.job.seeds, version.time_s, self.cancel)?;
+            let measures = measure(&version.paths, &self.job.config, self.job.seeds, version.whole, self.cancel)?;
             let cost = measures.cost(&whole, &self.job.goals);
             // The first ones have the fewest changes: another must be clearly better.
             if cost < -WORTH && best.as_ref().is_none_or(|b| cost < b.0 - WORTH) {
@@ -420,8 +502,8 @@ fn slice(slicer: &dyn Slicer, project: &[u8], plate: u32, cancel: &Cancel) -> Re
     let sliced = sliced.map_err(Error::Slicer)?;
     let options = gcode::Options { motion_log: true, ..Default::default() };
     let paths = gcode::read_3mf(&sliced.file, plate, &options, &(), cancel).map_err(|e| Error::Slicer(e.to_string()))?;
-    let time_s = sliced.time_s.unwrap_or(paths.report.time_s as f32);
-    Ok(Version { file: sliced.file, paths, time_s })
+    let whole = Whole { time_s: sliced.time_s.unwrap_or(paths.report.time_s as f32), support: measure::supports(&paths) };
+    Ok(Version { file: sliced.file, paths, whole })
 }
 
 /// The filament most of the print is made of.
@@ -449,6 +531,16 @@ fn lower(paths: &Toolpaths, share: f32) -> Option<usize> {
     })?;
     // A few layers say nothing about walls.
     let layers = (enough + 1).max(20);
+    (layers < paths.layers.len()).then_some(layers)
+}
+
+/// So far above the highest face that needs support, mm, the print has to be simulated to see whether that held.
+const ABOVE: f32 = 2.0;
+
+/// The lowest layers, at least `layers`, up to above the highest face that needs support. `None` when that is all of them.
+fn reaching(paths: &Toolpaths, layers: usize, top: Option<f32>) -> Option<usize> {
+    let above = |top: f32| paths.layers.iter().take_while(|l| l.z_top < top + ABOVE).count() + 1;
+    let layers = layers.max(top.map_or(0, above));
     (layers < paths.layers.len()).then_some(layers)
 }
 
