@@ -20,7 +20,7 @@ use layerlens_toolpath::{Cancel, Feature, Motion, Progress, Segment, Toolpaths, 
 use crate::config::SimConfig;
 use crate::flow::{FILAMENT, Flow};
 use crate::heat::{Air, cooling_s};
-use crate::lay::{Funnel, Laid};
+use crate::lay::{Funnel, Laid, SCAR, SCAR_END, SCAR_MM, SCAR_START};
 use crate::layer_lines::{self, Step};
 use crate::lean::Stands;
 use crate::materials::{GENERIC, MaterialProps};
@@ -46,6 +46,8 @@ const ROUND: f32 = 0.2146;
 
 /// What the ooze of a travel may take from the start of the next line, as a share of what a flow stores (estimated).
 const DROOLS: f32 = 0.08;
+/// How much more plastic than in [`crate::lay`] a scar stronger than true takes (set so that seams of 3 stand out 0.1 to 0.2 mm).
+const SCARRED: f32 = 2.5;
 /// Of what does not fit, this share goes to the free side, up, and back into the nozzle (estimated).
 const SQUEEZED: [f32; 3] = [0.5, 0.25, 0.25];
 /// The melt at the tip evens out over this many line widths (estimated).
@@ -498,6 +500,8 @@ struct State<'a> {
     trouble: Trouble,
     /// The way each axis last went, −1 or 1.
     turned: [f32; 2],
+    /// How much stronger than true the scar of the current loop is drawn, and how long the loop is so far, mm.
+    scar: [f32; 2],
     /// Time spent on each stage: lines, heat, falling, the end of a layer.
     spent: [Duration; 4],
     /// All beads so far. Those from `first` on belong to the layer in progress.
@@ -743,6 +747,7 @@ impl<'a> State<'a> {
             welds: vec![[0.0; 3]; plain.layers.len()],
             trouble: Trouble::new(stands, job.grips / job.cfg.effects.collapse.max(1e-3)),
             turned: [0.0; 2],
+            scar: [0.0; 2],
             spent: [Duration::ZERO; 4],
             map,
             beads: Vec::with_capacity(plain.beads.len() * 3 / 2),
@@ -991,6 +996,28 @@ impl<'a> State<'a> {
         now
     }
 
+    /// The scar of the loop that starts with `plain`. The true seam comes out of the pressure in the nozzle; a stronger one, for
+    /// printers that leave blobs, is drawn on top.
+    fn scars(&self, plain: &Bead, layer: usize, m: usize) -> [f32; 2] {
+        let more = self.job.cfg.effects.seams - 1.0;
+        if more <= 0.0 || plain.flags & SEAM == 0 {
+            return [0.0; 2];
+        }
+        [more * (1.0 + 0.35 * rng::gauss(self.job.cfg.seed, SCAR, layer as u64, m as u64)).max(0.0), 0.0]
+    }
+
+    /// The `plastic` per length of a line of `area`, mm², with the scar. `far`: from the start and the end of the line, mm. `free`: how
+    /// free that end is.
+    fn scarred(&self, plastic: f32, area: f32, far: [f32; 2], free: f32) -> f32 {
+        if self.scar[0] <= 0.0 {
+            return plastic;
+        }
+        let fade = |far: f32| (-far / SCAR_MM).exp();
+        // The pool evens out what is shorter than itself, so it takes more than in `lay` for the same scar.
+        let scar = SCARRED * self.scar[0] * (SCAR_START * fade(self.scar[1] + far[0]) - SCAR_END * free * fade(far[1]));
+        (plastic + scar * area).max(0.15 * area)
+    }
+
     /// Lays one line: move `m`, which makes `segment`, `plain` in the plain print. `at`: its layer, and how free its
     /// end is.
     fn line(&mut self, m: usize, segment: &Segment, plain: &Bead, at: (usize, f32), plan: &Plan, watch: &mut Watch) {
@@ -1004,6 +1031,7 @@ impl<'a> State<'a> {
         let on = self.end.filter(|(e, ..)| plain.flags & SEAM == 0 && (e[0] - segment.a[0]).hypot(e[1] - segment.a[1]) < 1e-3);
         if on.is_none() {
             self.settle(at.0, watch);
+            self.scar = self.scars(plain, at.0, m);
         }
         let from = if m > 0 { job.motion.moves[m - 1].to } else { job.motion.start };
         let along = |q: [f32; 2]| ((q[0] - from[0]) * p.dir[0] + (q[1] - from[1]) * p.dir[1]).clamp(0.0, p.len);
@@ -1122,7 +1150,7 @@ impl<'a> State<'a> {
             let lifts = (yields.ducks * (surplus - past) / w).min(0.35 * h);
 
             // The deposit: as wide as the plastic needs in the gap, and only where there is room.
-            let plastic = area * share - past;
+            let plastic = self.scarred(area * share - past, area, [mid * len, (1.0 - mid) * len], at.1);
             room.gap += lifts;
             let half = 0.5 * (plastic / room.gap + ROUND * room.gap).clamp(0.4 * w, 1.9 * w);
             let most = room.sides.map(|b| (b + ROUND * h).max(0.25 * w));
@@ -1201,6 +1229,7 @@ impl<'a> State<'a> {
             self.beads[id].gloss = (128.0 * (1.0 + cfg.effects.gloss * change).clamp(0.3, 1.99)) as u8;
             self.map.put(id as u32, &self.beads);
         }
+        self.scar[1] += len;
         self.end = looks.last().map(|l| (segment.b, *l, pool));
     }
 

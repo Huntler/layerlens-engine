@@ -402,6 +402,15 @@ pub const PARAMETERS: &[Parameter] = &[
         help: "How much the fan of the chamber stirs the air at full speed.",
     },
     Parameter {
+        path: "air.holds_from",
+        label: "Line held from",
+        unit: "",
+        min: 0.1,
+        max: 0.9,
+        default: 0.3,
+        help: "Share of a line's width that must lie on plastic for the nozzle to press it on; high makes steep overhangs come loose.",
+    },
+    Parameter {
         path: "air.link_mm",
         label: "Filament piece",
         unit: "mm",

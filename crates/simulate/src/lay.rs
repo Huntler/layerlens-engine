@@ -24,11 +24,11 @@ const MIN_LEN: f32 = 1e-5;
 /// Part of a bead's cross-section that its round sides leave out, in heights: `1 − π/4`.
 const ROUND: f32 = 0.2146;
 /// Tag of the seams in the random hashes.
-const SCAR: u64 = 0x5EA3;
+pub(crate) const SCAR: u64 = 0x5EA3;
 /// Extra plastic where a loop starts and missing plastic where it ends, and how far that reaches in mm (estimated).
-const SCAR_START: f32 = 0.22;
-const SCAR_END: f32 = 0.12;
-const SCAR_MM: f32 = 0.35;
+pub(crate) const SCAR_START: f32 = 0.22;
+pub(crate) const SCAR_END: f32 = 0.12;
+pub(crate) const SCAR_MM: f32 = 0.35;
 
 /// A look at a bead: how far along it (0 to 1), where the nozzle is off to, and the width there.
 #[derive(Clone, Copy)]

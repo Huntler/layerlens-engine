@@ -18,8 +18,9 @@ const CELL: f32 = 0.2;
 const TOLERANCE: f32 = 0.006;
 /// A bead with this much of its width on the layer below stands firm.
 const FIRM: f32 = 0.8;
-/// Droop of the edge of a line that has nothing below, in layer heights (estimated).
-const DROOP: f32 = 0.3;
+/// Droop of the edge of a line that has nothing below, in layer heights (compared with photos of the 3D printer test from a
+/// Bambu Lab X2D, PLA, December 2026).
+const DROOP: f32 = 0.12;
 /// How much further a line droops where it comes loose, and how long such stretches are, mm (estimated).
 const LOOSE: f32 = 8.0;
 const LOOSE_MM: f64 = 6.0;

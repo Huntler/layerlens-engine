@@ -185,3 +185,24 @@ fn welds_depend_on_heat_and_time_as_measured() {
     assert!(found.iter().all(|f| f[0] > f[1] && f[0] - f[1] > 2.0 * (f[1] - f[4])), "{found:?}");
     assert!(found.iter().flatten().all(|f| *f < 1.0), "{found:?}");
 }
+
+/// "3 exaggerated" has to show, or the wizard of LayerLens has nothing to offer to a printer with bad seams.
+#[test]
+fn stronger_seams_stand_out_where_the_loops_start() {
+    let paths = boxed(210, 0.0);
+    // How much wider the first millimetre of the loops is than their sides, mm.
+    let blob = |seams: f32| {
+        let mut cfg = SimConfig::default();
+        assert!(cfg.set("effects.seams", seams));
+        let print = simulate(&paths, &cfg, &(), &Cancel::new()).expect("runs");
+        let mean = |near: &dyn Fn(f32) -> bool| {
+            let of = (10..50).flat_map(|l| print.layer(l)).filter(|b| b.a[1] < 50.3 && b.b[1] < 50.3 && near(0.5 * (b.a[0] + b.b[0])));
+            let (sum, n) = of.fold((0.0, 0), |(s, n), b| (s + b.width[0].max(b.width[1]), n + 1));
+            sum / n.max(1) as f32
+        };
+        mean(&|x| x > 50.1 && x < 51.0) - mean(&|x| x > 58.0 && x < 64.0)
+    };
+    let found = [1.0, 2.0, 3.0].map(blob);
+    println!("wider at the seam: {found:.3?} mm");
+    assert!(found[0] < 0.05 && found[1] > found[0] + 0.03 && found[2] > found[1] + 0.03 && found[2] < 0.3, "{found:?}");
+}

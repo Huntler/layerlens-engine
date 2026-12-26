@@ -24,8 +24,11 @@ use crate::surface;
 
 /// A line is looked at this often, mm: the strands of an infill below must not slip through.
 const STEP: f32 = 0.4;
-/// The nozzle presses a line onto what is below at least so many of five points across it.
-const PRESSED: usize = 3;
+/// Places across a line, in widths, that are looked at for something below.
+const ACROSS: [f32; 9] = [0.0, -0.11, 0.11, -0.22, 0.22, -0.33, 0.33, -0.44, 0.44];
+/// A gap this long between two firm places stays part of the line, mm: about as wide as the nozzle's face, which presses on both
+/// sides of it at once (estimated).
+const SPANS: f32 = 1.5;
 /// What is this much further down than the strand is thick is still reached, mm: the melt is pushed out.
 const REACHES: f32 = 0.05;
 /// A strand that ends this much lower than it was meant to be, or this far from there, is no line of the part any more, mm.
@@ -262,36 +265,65 @@ impl Line<'_> {
         // What hangs since the last firm place, and whether the path came from such a place.
         let mut air: Vec<Stretch> = Vec::new();
         let mut firm = false;
-        let mut end = [f32::INFINITY; 3];
-        for (i, b) in self.beads.iter().enumerate() {
-            let on = apart(end, b.a) < 0.05;
-            end = b.b;
-            if !on {
+        let (stretches, firmly) = self.look_down(site.ground);
+        for (s, firmly) in stretches.into_iter().zip(firmly) {
+            let (i, b) = (s.bead as usize, &self.beads[s.bead as usize]);
+            if s.f[0] == 0.0 && !self.goes_on(i) {
                 self.hang(&mut air, [firm, false], site);
                 firm = false;
             }
-            let n = (apart(b.a, b.b) / STEP).ceil().max(1.0) as usize;
-            for k in 0..n {
-                let s = Stretch { bead: i as u32, f: [k as f32 / n as f32, (k + 1) as f32 / n as f32] };
-                if !self.pressed(b, 0.5 * (s.f[0] + s.f[1]), site.ground) {
-                    air.push(s);
-                    continue;
-                }
-                self.hang(&mut air, [firm, true], site);
-                // The nozzle presses the end of what it brought along onto the start of this line.
-                let start = point(b, s.f[0]);
-                if site.carried.is_some() {
-                    let on = self.carry(site, start, self.laid[i].by);
-                    self.let_go(site, on, s.bead);
-                }
-                self.put(&s, site);
-                if !firm {
-                    site.wipe(b, start, s.bead);
-                }
-                firm = true;
+            if !firmly {
+                air.push(s);
+                continue;
             }
+            self.hang(&mut air, [firm, true], site);
+            // The nozzle presses the end of what it brought along onto the start of this line.
+            let start = point(b, s.f[0]);
+            if site.carried.is_some() {
+                let on = self.carry(site, start, self.laid[i].by);
+                self.let_go(site, on, s.bead);
+            }
+            self.put(&s, site);
+            if !firm {
+                site.wipe(b, start, s.bead);
+            }
+            firm = true;
         }
         self.hang(&mut air, [firm, false], site);
+    }
+
+    /// Whether bead `i` begins where the one before it ended.
+    fn goes_on(&self, i: usize) -> bool {
+        i > 0 && apart(self.beads[i - 1].b, self.beads[i].a) < 0.05
+    }
+
+    /// All stretches of the path in order, and whether the nozzle presses each onto something. The ground
+    /// below a layer does not change while it is laid, so this can be known before.
+    fn look_down(&self, ground: &Ground) -> (Vec<Stretch>, Vec<bool>) {
+        let (mut all, mut firm) = (Vec::new(), Vec::new());
+        // How long the gap since the last firm place is, and where it began; none at the start of a line.
+        let mut gap: Option<(usize, f32)> = None;
+        for (i, b) in self.beads.iter().enumerate() {
+            if !self.goes_on(i) {
+                gap = None;
+            }
+            let long = apart(b.a, b.b);
+            let n = (long / STEP).ceil().max(1.0) as usize;
+            for k in 0..n {
+                let f = [k as f32 / n as f32, (k + 1) as f32 / n as f32];
+                all.push(Stretch { bead: i as u32, f });
+                firm.push(self.pressed(b, 0.5 * (f[0] + f[1]), ground));
+                if !firm[firm.len() - 1] {
+                    gap = gap.map(|(from, way)| (from, way + long / n as f32));
+                    continue;
+                }
+                if let Some((from, _)) = gap.filter(|g| g.1 <= SPANS) {
+                    firm[from..].fill(true);
+                }
+                gap = Some((firm.len(), 0.0));
+            }
+        }
+        (all, firm)
     }
 
     /// Whether the nozzle has something below it that it can press the line onto.
@@ -305,7 +337,8 @@ impl Line<'_> {
         let d = [b.b[0] - b.a[0], b.b[1] - b.a[1]];
         let len = d[0].hypot(d[1]).max(1e-6);
         let below = |o: f32| under - ground.below(p[0] - d[1] / len * o * w, p[1] + d[0] / len * o * w) <= closes;
-        [0.0, -0.18, 0.18, -0.36, 0.36].into_iter().filter(|o| below(*o)).count() >= PRESSED
+        let on = ACROSS.into_iter().filter(|o| below(*o)).count();
+        on > 0 && on as f32 >= self.c.cfg.air.holds_from * ACROSS.len() as f32
     }
 
     /// Puts a stretch where it was meant to be, joined to the one before where both come from one bead.

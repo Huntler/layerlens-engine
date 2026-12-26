@@ -283,3 +283,44 @@ fn a_gap_makes_supports_come_off() {
     assert!(none > 0.4 && usual < 0.5 * none, "{none} {usual}");
     assert!(run(&across(20.0, true), &config(1.0)).notes.iter().all(|n| n.kind != NoteKind::Support), "there is no support");
 }
+
+/// Walls of a few layers, from x 50 to 80 with a gap of `gap` mm in the middle, and one line on top, `aside` mm beside them.
+fn on_edge(gap: f32, aside: f32) -> Toolpaths {
+    let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM104 S220\nM106 S255\n");
+    for l in 1..=10 {
+        let z = l as f32 * 0.2;
+        g += &format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\n;TYPE:Perimeter\n;WIDTH:0.42\nG1 Z{z:.1} F3000\n");
+        for [a, b] in [[50.0, 65.0 - 0.5 * gap], [65.0 + 0.5 * gap, 80.0]] {
+            g += &format!("G1 X{a} Y20 F6000\nG1 X{b} Y20 E{:.4} F3000\n", (b - a) * 0.0324);
+        }
+    }
+    g += ";LAYER_CHANGE\n;Z:2.2\n;HEIGHT:0.2\n;TYPE:Perimeter\n;WIDTH:0.42\nG1 Z2.2 F3000\n";
+    g += &format!("G1 X50 Y{y} F6000\nG1 X80 Y{y} E0.972 F1800\n", y = 20.0 + aside);
+    read_bytes(g.as_bytes(), &options(), &(), &Cancel::new()).expect("parses")
+}
+
+/// The share of the top line that is a round free strand instead of a flat line.
+fn hung(paths: &Toolpaths, holds_from: f32) -> f32 {
+    let mut cfg = config(1.0);
+    assert!(cfg.set("air.holds_from", holds_from));
+    let print = run(paths, &cfg);
+    let top = print.layer(10);
+    top.iter().filter(|b| b.height[0] > 0.9 * b.width[0]).map(length).sum::<f32>() / top.iter().map(length).sum::<f32>()
+}
+
+#[test]
+fn the_config_says_how_much_of_a_line_must_be_held() {
+    // A sixth of the line lies on the one below. A free strand sticks to that edge for most of its way, and is flat there.
+    let steep = on_edge(0.0, 0.35);
+    let (holds, loose) = (hung(&steep, 0.2), hung(&steep, 0.7));
+    println!("free: {holds} and {loose}");
+    assert!(holds < 0.001 && loose > 0.02, "{holds} {loose}");
+}
+
+#[test]
+fn a_short_gap_stays_part_of_the_line() {
+    // The round ends of the walls reach 0.2 mm into it on both sides.
+    let (short, long) = (hung(&on_edge(1.2, 0.0), 0.3), hung(&on_edge(6.0, 0.0), 0.3));
+    println!("free: {short} over 1.2 mm, {long} over 6 mm");
+    assert!(short < 0.01 && long > 0.1 && long < 0.25, "{short} {long}");
+}

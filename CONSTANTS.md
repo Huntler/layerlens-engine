@@ -1,7 +1,7 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-253 constants, 78 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+255 constants, 78 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
 
 ## `collapse.rs`
@@ -9,7 +9,8 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | Name | Value | What it is, unit, source |
 |---|---|---|
 | `STEP` | `0.4` | A line is looked at this often, mm: the strands of an infill below must not slip through. |
-| `PRESSED` | `3` | The nozzle presses a line onto what is below at least so many of five points across it. |
+| `ACROSS` | `[0.0, -0.11, 0.11, -0.22, 0.22, -0.33, 0.33, -0.44, 0.44]` | Places across a line, in widths, that are looked at for something below. |
+| `SPANS` | `1.5` | A gap this long between two firm places stays part of the line, mm: about as wide as the nozzle's face, which presses on both sides of it at once (estimated). |
 | `REACHES` | `0.05` | What is this much further down than the strand is thick is still reached, mm: the melt is pushed out. |
 | `DROPS` | `1.0` | A strand that ends this much lower than it was meant to be, or this far from there, is no line of the part any more, mm. |
 | `LOST` | `3.0` | A strand that ends this much lower than it was meant to be, or this far from there, is no line of the part any more, mm. |
@@ -148,6 +149,7 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `MIN_LEN` | `1e-5` | Shorter segments have no bead, as in [`nominal`]. |
 | `ROUND` | `0.2146` | Part of a line's cross-section that its round sides leave out, in heights: `1 − π/4`. |
 | `DROOLS` | `0.08` | What the ooze of a travel may take from the start of the next line, as a share of what a flow stores (estimated). |
+| `SCARRED` | `2.5` | How much more plastic than in [`crate::lay`] a scar stronger than true takes (set so that seams of 3 stand out 0.1 to 0.2 mm). |
 | `SQUEEZED` | `[0.5, 0.25, 0.25]` | Of what does not fit, this share goes to the free side, up, and back into the nozzle (estimated). |
 | `POOL` | `0.8` | The melt at the tip evens out over this many line widths (estimated). |
 | `CELL` | `0.2` | Cell of the map of what lies where, mm. |
@@ -295,7 +297,7 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `CELL` | `0.2` | Cell of the pictures of a layer, mm. |
 | `TOLERANCE` | `0.006` | Height errors below this are not worth a cut, mm. |
 | `FIRM` | `0.8` | A bead with this much of its width on the layer below stands firm. |
-| `DROOP` | `0.3` | Droop of the edge of a line that has nothing below, in layer heights (estimated). |
+| `DROOP` | `0.12` | Droop of the edge of a line that has nothing below, in layer heights (compared with photos of the 3D printer test from a Bambu Lab X2D, PLA, December 2026). |
 | `LOOSE` | `8.0` | How much further a line droops where it comes loose, and how long such stretches are, mm (estimated). |
 | `LOOSE_MM` | `6.0` | How much further a line droops where it comes loose, and how long such stretches are, mm (estimated). |
 | `HELD_MM` | `2.0` | The end of a line that a free strand hangs on is held by it over this length, mm (estimated). |

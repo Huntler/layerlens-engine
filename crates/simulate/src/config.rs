@@ -293,13 +293,15 @@ pub struct AirFlow {
     pub side_fan_m_s: f32,
     /// How much the chamber's fan stirs the air, in m/s at full speed.
     pub chamber_fan_m_s: f32,
+    /// Share of a line's width that must lie on something for the nozzle to press the line onto it; with less it hangs free.
+    pub holds_from: f32,
     /// Length of the pieces a free filament is made of, in mm.
     pub link_mm: f32,
 }
 
 impl Default for AirFlow {
     fn default() -> Self {
-        Self { part_fan_m_s: 3.0, side_fan_m_s: 1.5, chamber_fan_m_s: 0.2, link_mm: 0.5 }
+        Self { part_fan_m_s: 3.0, side_fan_m_s: 1.5, chamber_fan_m_s: 0.2, holds_from: 0.3, link_mm: 0.5 }
     }
 }
 
@@ -682,6 +684,7 @@ impl SimConfig {
             "air.part_fan_m_s" => Some(self.air.part_fan_m_s),
             "air.side_fan_m_s" => Some(self.air.side_fan_m_s),
             "air.chamber_fan_m_s" => Some(self.air.chamber_fan_m_s),
+            "air.holds_from" => Some(self.air.holds_from),
             "air.link_mm" => Some(self.air.link_mm),
             "effects.warping" => Some(self.effects.warping),
             "effects.gloss" => Some(self.effects.gloss),
@@ -745,6 +748,7 @@ impl SimConfig {
             "air.part_fan_m_s" => self.air.part_fan_m_s = v,
             "air.side_fan_m_s" => self.air.side_fan_m_s = v,
             "air.chamber_fan_m_s" => self.air.chamber_fan_m_s = v,
+            "air.holds_from" => self.air.holds_from = v,
             "air.link_mm" => self.air.link_mm = v,
             "effects.warping" => self.effects.warping = v,
             "effects.gloss" => self.effects.gloss = v,
