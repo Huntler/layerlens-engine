@@ -201,7 +201,7 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `WIDEST` | `2.5` | So many times as wide as planned a line gets at most. At a sharp turn all that was pushed out of it is nearest to one point: it goes on along the line instead. |
 | `EVENLY` | `1.0` | Over this length what a cross-section has too much is taken off the next ones, mm. |
 | `LEAST` | `0.05` | At least this share of a line stays when the nozzle ploughs through it: the trace is still there. |
-| `BEHIND` | `0.35` | A cross-section is taken once the nozzle is this much further than its face reaches, mm. |
+| `BEHIND` | `0.75` | A place of a line is measured once the nozzle's face has been this far away from it, mm: half a line, the edge of the window in which the melt is followed, and the length over which a cross-section is taken. |
 
 ## `process/land.rs`
 

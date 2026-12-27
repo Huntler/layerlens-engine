@@ -12,11 +12,13 @@ The simulation is a model of the fluid now, not of lines. Correct first: it is s
 - `Method::Process` keeps the older model of lines, which is many times faster. The optimizer always uses it.
 - Viscosity of PLA, PETG, ABS, PC and nylon, and their heat capacity over the temperature, from measurements.
 - Heat loss to air and the time a seam takes to heal follow measurements; welds come out different from before.
+- The inspection judges closed surfaces as a whole: lines that melt into each other share their plastic, so one may have what the other
+  lacks.
 - Settings: `fluid.face`, `fluid.melt_zone_mm`, `fluid.cells`, `printer.z_stiffness_n_mm`, `printer.feeds`.
 
 ### Known limits
 
-- Minutes for a small print, hours for a large one, see the README.
+- Slow: a cube of 25 mm takes about 4 minutes, a Benchy up to 9, and a large print will take hours. It runs on one core.
 - The force on the nozzle is only right within a factor of 4, and the pressure of ABS a third too low.
 - The melt does not swell behind the bore, and the flow model has not been compared with a printed and measured line.
 
