@@ -235,7 +235,14 @@ mod tests {
         let motion = paths.motion.as_deref().expect("a motion log");
         let plan = plan(motion, &cfg.printer);
         let air = Air::new(motion, &cfg);
-        let flow = Flow::new(motion, &plan, &cfg, &[material], &air, &crate::nozzle::Hotend { bore: 0.4, melts: 60.0, volume: 80.0, tube: 0.0, solved: None });
+        let flow = Flow::new(
+            motion,
+            &plan,
+            &cfg,
+            &[material],
+            &air,
+            &crate::nozzle::Hotend { bore: 0.4, melts: 60.0, volume: 80.0, tube: 0.0, solved: None },
+        );
         let out = add(nominal(&paths), motion, &plan, &flow, &[material], &air, &cfg);
         assert_eq!(*out.layer_starts.last().expect("starts") as usize, out.beads.len());
         for b in out.beads.iter().filter(|b| b.flags & STRING != 0) {

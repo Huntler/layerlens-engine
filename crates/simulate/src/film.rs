@@ -109,10 +109,11 @@ fn log(x: f32) -> f32 {
 /// 2 to the power of `x`, to 1e-5 of it.
 fn power(x: f32) -> f32 {
     let x = x.clamp(-120.0, 120.0);
-    let whole = x.floor();
-    let f = x - whole;
+    // Without the call that `floor` is on old processors.
+    let whole = (x + 128.0) as i32 - 128;
+    let f = x - whole as f32;
     let part = 1.000_002_6 + f * (0.693_003_83 + f * (0.241_442_75 + f * (0.052_011_46 + f * 0.013_534_17)));
-    f32::from_bits(((whole as i32 + 127) as u32) << 23) * part
+    f32::from_bits(((whole + 127) as u32) << 23) * part
 }
 
 /// The nozzle's tip.
@@ -395,7 +396,11 @@ impl Film {
             // Part of the cell that is below the bore, and how fast the melt comes out there: where there is room, as what a gap lets
             // through grows with its cube.
             let covers = ((face.bore - r) / dx + 0.5).clamp(0.0, 1.0);
-            f.source = if covers > 0.0 && f.kind != Kind::Shut { covers * ring(push.rings, r / face.bore)[1] * (gap.min(push.deep) / push.deep).powi(3) } else { 0.0 };
+            f.source = if covers > 0.0 && f.kind != Kind::Shut {
+                covers * ring(push.rings, r / face.bore)[1] * (gap.min(push.deep) / push.deep).powi(3)
+            } else {
+                0.0
+            };
             sum += f.source;
             if f.kind != Kind::Film {
                 f.pressure = 0.0;
@@ -523,7 +528,9 @@ impl Film {
             } else if f.pressure > 0.0 {
                 self.flows[i].fills = 1.0;
             }
-            if f.kind != Kind::Film {
+            // Nor where there is no melt and none can come.
+            if f.kind != Kind::Film || f.slides <= 0.0 {
+                self.flows[i].fills = 0.0;
                 continue;
             }
             let out = self.around(i).map(|(j, axis, sign)| {
@@ -589,7 +596,9 @@ impl Film {
         sides.resize(self.cells.len(), [[0.0; LAYERS]; 2]);
         for i in 0..self.cells.len() - n {
             for (axis, j) in [(0, i + 1), (1, i + n)] {
-                if self.flows[i].kind == Kind::Film || self.flows[j].kind == Kind::Film {
+                if self.cells[i].thick + self.cells[j].thick + self.flows[i].source + self.flows[j].source > 0.0 && self.flows[i].kind == Kind::Film
+                    || self.flows[j].kind == Kind::Film
+                {
                     sides[i][axis] = self.through(i, j, push.speed[axis], push.dt);
                 }
             }
@@ -606,7 +615,8 @@ impl Film {
             let layer = |k: usize| into.iter().map(|(v, _)| v[k]).sum::<f32>();
             let more = (0..LAYERS).map(layer).sum::<f32>() + comes;
             let before = self.cells[i].thick * area;
-            if before + more <= 1e-9 && self.flows[i].kind != Kind::Film {
+            if before + more <= 1e-9 {
+                self.cells[i].thick = 0.0;
                 continue;
             }
             let after = (before + more).max(0.0);
