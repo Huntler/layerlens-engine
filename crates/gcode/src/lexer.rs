@@ -314,6 +314,11 @@ fn lex_comment(c: &[u8], out: &mut ChunkOut, in_header: bool) {
         out.cmds.push(Cmd::WipeEnd);
         return;
     }
+    // Cura writes the layer count after its start G-code, outside the header.
+    if let Some(v) = value_after(t, b"LAYER_COUNT:") {
+        out.meta.push(("LAYER_COUNT".into(), String::from_utf8_lossy(v).into_owned()));
+        return;
+    }
     // Metadata: "key = value" anywhere (Prusa puts its config at the end), "key: value" in the header only.
     if let Some(p) = find(t, b" = ") {
         let k = trim(&t[..p]);
