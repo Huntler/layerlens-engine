@@ -17,9 +17,9 @@ First release candidate, used by [LayerLens](https://github.com/Huntler/LayerLen
 ### Known limits
 
 - The simulation constants are estimates ([CONSTANTS.md](CONSTANTS.md)); the print that would measure them
-  ([CALIBRATION.md](CALIBRATION.md)) has not been measured yet. What is open is in [TODO.md](TODO.md).
+  ([CALIBRATION.md](CALIBRATION.md)) has not been measured yet.
 - The inspection limits and the optimizer scores are estimates, not checked against real prints.
 - `.bgcode`, silk anisotropy, bridge droop and rounded top edges are not done.
 - Only Bambu Studio files were tried as real slicer output; other slicers are covered by synthetic tests.
 - GPU tests skip without a GPU, so automated runs do not test the renderer.
-- Performance targets for large prints are missed (see the status table in [README.md](README.md)).
+- Large prints render and simulate more slowly than aimed for.
