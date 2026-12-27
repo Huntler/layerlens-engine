@@ -2,7 +2,7 @@
 
 use layerlens_beads::{Bead, BeadPrint, STRING};
 use layerlens_gcode::{Cancel, Options, Toolpaths, read_bytes};
-use layerlens_simulate::config::{Effects, SimConfig};
+use layerlens_simulate::config::{Effects, Method, SimConfig};
 use layerlens_simulate::simulate;
 
 const FILAMENT: f32 = 2.405;
@@ -72,59 +72,116 @@ fn mean(beads: &[Bead], takes: &dyn Fn(&Bead) -> bool) -> [f32; 4] {
     sum.map(|s| s / n)
 }
 
+fn middle(b: &Bead) -> [f32; 2] {
+    [0, 1].map(|k| 0.5 * (b.a[k] + b.b[k]))
+}
+
 #[test]
 fn a_wall_gets_as_high_and_wide_as_asked() {
     let got = print(8, 1.0, &|_| vec![vec![[20.0, 20.0], [35.0, 20.0]]], &quiet());
     for l in 0..8 {
-        let [w, h, z, y] = mean(got.layer(l), &|b| b.a[0] > 22.0 && b.b[0] < 33.0);
+        let [w, h, z, y] = mean(got.layer(l), &|b| (22.0..33.0).contains(&middle(b)[0]));
         println!("layer {l}: {w:.3} by {h:.3}, top {z:.3}, y {y:.4}, volume {:.3}", volume(got.layer(l)));
+        assert!((y - 20.0).abs() < 0.01, "layer {l}: {y}");
+        // The melt is a tenth larger than the plastic: every layer ends that much below the nozzle, so the next one finds more room.
+        assert!((z - 0.2 * l as f32 - 0.181).abs() < 0.006, "layer {l}: {z}");
+        assert!(l == 0 || (w - 0.45).abs() < 0.03 && (h - 0.2).abs() < 0.012, "layer {l}: {w} by {h}");
+        // The round ends are not counted.
+        assert!((volume(got.layer(l)) / (AREA * 15.0) - 0.99).abs() < 0.02);
     }
 }
 
 #[test]
-fn a_solid_field() {
-    for flow in [0.85, 1.0, 1.15] {
+fn a_solid_field_shows_the_flow() {
+    let field = |flow: f32| {
         let lines = |l: usize| {
-            (0..10)
-                .map(|i| {
-                    let c = 20.0 + i as f32 * APART;
-                    if l % 2 == 0 { vec![[20.0, c], [23.7, c]] } else { vec![[c, 20.0], [c, 23.7]] }
-                })
-                .collect()
+            let line = |c: f32| if l % 2 == 0 { vec![[20.0, c], [23.7, c]] } else { vec![[c, 20.0], [c, 23.7]] };
+            (0..10).map(|i| line(20.0 + i as f32 * APART)).collect()
         };
-        let got = print(6, flow, &lines, &quiet());
-        let inside = |b: &Bead| [b.a, b.b].iter().all(|p| p[0] > 20.8 && p[0] < 23.2 && p[1] > 20.8 && p[1] < 23.2);
-        for l in 0..6 {
-            let [w, h, z, _] = mean(got.layer(l), &inside);
-            println!("flow {flow} layer {l}: {w:.3} by {h:.3}, top {z:.3}, volume {:.3} of {:.3}", volume(got.layer(l)), flow * AREA * 37.0);
-        }
-    }
+        let got = print(5, flow, &lines, &quiet());
+        let inside = |b: &Bead| middle(b).iter().all(|c| (20.8..23.0).contains(c));
+        let [w, h, z, _] = mean(got.layer(4), &inside);
+        println!("flow {flow}: {w:.3} by {h:.3}, top {z:.3}, volume {:.3} of {:.3}", volume(got.layer(4)), flow * AREA * 37.0);
+        assert!((volume(got.layer(4)) / (flow * AREA * 37.0) - 0.95).abs() < 0.04);
+        [w, z]
+    };
+    let [little, right, much] = [0.85, 1.0, 1.15].map(field);
+    // Too little leaves gaps, too much has nowhere to go: the nozzle ploughs through it and it ends up as high as the nozzle or higher.
+    assert!(little[0] < right[0] - 0.03 && right[0] < much[0] - 0.03, "{little:?} {right:?} {much:?}");
+    assert!((right[1] - 0.98).abs() < 0.01 && much[1] >= right[1] - 0.004 && much[1] < 1.1, "{little:?} {right:?} {much:?}");
 }
 
 #[test]
-fn a_line_beside_another() {
-    for apart in [0.30, 0.34, 0.407, 0.5, 0.6] {
+fn a_line_beside_another_is_pushed_aside() {
+    let second = |apart: f32| {
         let got = print(1, 1.0, &|_| vec![vec![[20.0, 20.0], [30.0, 20.0]], vec![[20.0, 20.0 + apart], [30.0, 20.0 + apart]]], &quiet());
-        let of = |second: bool| mean(&got.beads, &|b| (b.a[1] > 20.0 + 0.5 * apart) == second && b.a[0] > 22.0 && b.b[0] < 28.0);
-        println!("{apart}: first {:.3?}, second {:.3?}", of(false), of(true));
-    }
+        let half = got.beads.len() / 2;
+        let [w, _, z, y] = mean(&got.beads[half..], &|b| (23.0..28.0).contains(&middle(b)[0]) && middle(b)[1] > 20.0 + 0.5 * apart);
+        println!("{apart} mm: {w:.3} wide, top {z:.3}, {:.3} aside", y - 20.0 - apart);
+        [z, y - 20.0 - apart]
+    };
+    let [tight, near, free] = [0.32, 0.407, 0.6].map(second);
+    assert!(free[1].abs() < 0.01, "{free:?}");
+    assert!(tight[1] > near[1] + 0.02 && near[1] > 0.01 && tight[1] < 0.2, "{tight:?} {near:?}");
 }
 
 #[test]
-fn a_loop() {
+fn a_loop_starts_thin_and_ends_thick() {
     let square = vec![[20.0, 20.0], [26.0, 20.0], [26.0, 26.0], [20.0, 26.0], [20.0, 20.0]];
     let got = print(3, 1.0, &|_| vec![square.clone()], &quiet());
-    for b in got.layer(2) {
-        println!(
-            "{:.2} {:.2} -> {:.2} {:.2} w {:.3} {:.3} h {:.3} top {:.3}",
-            b.a[0],
-            b.a[1],
-            b.b[0],
-            b.b[1],
-            b.width[0],
-            b.width[1],
-            b.height[1],
-            top(b)
-        );
+    // The melt has to fill the room below the nozzle first, and all of it stays at the end.
+    let loops = got.layer(2);
+    let (first, last) = (loops.first().expect("a line"), loops.last().expect("a line"));
+    let [side, ..] = mean(loops, &|b| (22.0..24.0).contains(&middle(b)[0]));
+    println!("{} at the start, {side} on a side, {} at the end", first.width[0], last.width[0]);
+    assert!(first.width[0] < side - 0.05 && last.width[0] > side + 0.03);
+}
+
+/// Walls in x, and lines from one to the other in the last layer.
+#[test]
+fn a_bridge_hangs_between_its_ends() {
+    let mut cfg = quiet();
+    (cfg.effects.collapse, cfg.effects.sagging) = (1.0, 1.0);
+    let walls = |x: f32| (0..3).map(move |i| vec![[x + i as f32 * APART, 20.0], [x + i as f32 * APART, 22.0]]);
+    let paths = |l: usize| if l < 5 { walls(20.0).chain(walls(28.0)).collect() } else { vec![vec![[20.0, 21.0], [28.8, 21.0]]] };
+    let got = print(5, 1.0, &paths, &cfg);
+    let low = |from: f32, to: f32| {
+        let z = got.layer(4).iter().filter(|b| (from..to).contains(&middle(b)[0])).map(|b| b.b[2]);
+        z.fold(f32::INFINITY, f32::min)
+    };
+    let (held, hangs) = (low(20.0, 20.7), low(22.0, 27.0));
+    println!("{held} on the wall, {hangs} between");
+    assert!((held - 0.88).abs() < 0.06 && hangs < held && hangs > 0.3, "{held} {hangs}");
+    assert!((volume(got.layer(4)) / (AREA * 8.8) - 1.0).abs() < 0.12, "{}", volume(got.layer(4)));
+}
+
+/// A thin wall of 20 mm, a loop and a line in it, printed so fast that it stays warm: lumps grow where the loops begin and end. A real one
+/// has them too, and the model of lines shows hardly any.
+#[test]
+fn a_thin_wall_gets_lumps_at_its_end() {
+    let long = 20.0;
+    let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM104 S220\nM106 S255\nM204 S5000\nG1 X20 Y20 F6000\n");
+    let e = |long: f32| (0.42 - 0.2146 * 0.2) * 0.2 * long / FILAMENT;
+    for l in 1..=22 {
+        let z = l as f32 * 0.2;
+        g += &format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\n;TYPE:Outer wall\n;WIDTH:0.42\nG1 Z{z:.1} F3000\nG1 X20 Y20 F30000\n");
+        for (x, y, far) in [(20.0 + long, 20.0, long), (20.0 + long, 20.78, 0.78), (20.0, 20.78, long), (20.0, 20.06, 0.72)] {
+            g += &format!("G1 X{x} Y{y} E{} F12000\n", e(far));
+        }
+        g += &format!(";TYPE:Inner wall\n;WIDTH:0.42\nG1 X20.4 Y20.39 F30000\nG1 X{} Y20.39 E{} F12000\n", 19.6 + long, e(long - 0.8));
     }
+    let read = read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses");
+    let uneven = |method: Method| {
+        let mut cfg = quiet();
+        (cfg.method, cfg.effects.soft_walls, cfg.effects.flow) = (method, 1.0, 1.0);
+        cfg.printer.pressure_advance_error_s = 0.005;
+        let got = simulate(&read, &cfg, &(), &Cancel::new()).expect("runs");
+        let near = |l: usize| got.layer(l).iter().flat_map(|b| [(b.a, b.width[0]), (b.b, b.width[1])]).filter(|(p, _)| p[0] < 21.0);
+        let side: Vec<f32> = (8..22).map(|l| near(l).map(|(p, w)| p[1] + 0.5 * w).fold(f32::NEG_INFINITY, f32::max)).collect();
+        let end: Vec<f32> = (8..22).map(|l| near(l).map(|(p, _)| p[0]).fold(f32::INFINITY, f32::min)).collect();
+        [side, end].iter().map(|v| v.windows(3).map(|w| (w[1] - 0.5 * (w[0] + w[2])).abs()).sum::<f32>() / 12.0).sum::<f32>()
+    };
+    let [fluid, lines] = [Method::Fluid, Method::Process].map(uneven);
+    println!("fluid {fluid}, lines {lines}");
+    assert!(fluid > 0.008 && fluid > 1.5 * lines, "{fluid} {lines}");
 }

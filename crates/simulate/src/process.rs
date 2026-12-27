@@ -1807,42 +1807,6 @@ mod tests {
         }
     }
 
-    /// A free-standing wall of one loop and a line in it, 0.78 mm between the outer lines, whose loop starts and ends at x = 20.
-    fn leaf(speed: f32) -> Toolpaths {
-        let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM104 S220\nM106 S255\nM204 S5000\nG1 X20 Y20 F6000\n");
-        let e = |long: f32| (0.42 - ROUND * 0.2) * 0.2 * long / FILAMENT;
-        for l in 1..=50 {
-            let (z, f) = (l as f32 * 0.2, speed * 60.0);
-            g += &format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\n;TYPE:Outer wall\n;WIDTH:0.42\nG1 Z{z:.1} F3000\nG1 X20 Y20 F30000\n");
-            for (x, y, long) in [(120.0, 20.0, 100.0), (120.0, 20.78, 0.78), (20.0, 20.78, 100.0), (20.0, 20.06, 0.72)] {
-                g += &format!("G1 X{x} Y{y} E{} F{f}\n", e(long));
-            }
-            g += &format!(";TYPE:Inner wall\n;WIDTH:0.42\nG1 X20.4 Y20.39 F30000\nG1 X119.6 Y20.39 E{} F{f}\n", e(99.2));
-        }
-        read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses")
-    }
-
-    /// How uneven the end of the leaf is from layer to layer, mm.
-    fn uneven(paths: &Toolpaths, soft_walls: f32) -> f32 {
-        let mut cfg = SimConfig { method: Method::Process, ..Default::default() };
-        (cfg.effects.warping, cfg.effects.soft_walls) = (0.0, soft_walls);
-        // The lumps grow from what comes out too much at the ends.
-        cfg.printer.pressure_advance_error_s = 0.005;
-        let print = runs(paths, &cfg);
-        let low = |l: usize| print.layer(l).iter().flat_map(|b| [(b.a, b.width[0]), (b.b, b.width[1])]).filter(|(p, _)| p[0] < 21.0);
-        let side = (20..50).map(|l| low(l).map(|(p, w)| p[1] + 0.5 * w).fold(f32::NEG_INFINITY, f32::max)).collect::<Vec<_>>();
-        let end = (20..50).map(|l| low(l).map(|(p, _)| p[0]).fold(f32::INFINITY, f32::min)).collect::<Vec<_>>();
-        [side, end].iter().map(|v| v.windows(3).map(|w| (w[1] - 0.5 * (w[0] + w[2])).abs()).sum::<f32>() / 28.0).sum()
-    }
-
-    #[test]
-    fn a_thin_wall_printed_fast_gets_lumps_at_its_end() {
-        let (fast, slow) = (leaf(200.0), leaf(40.0));
-        let (stiff, lumpy, calm) = (uneven(&fast, 0.0), uneven(&fast, 1.0), uneven(&slow, 1.0));
-        println!("stiff {stiff}, fast {lumpy}, slow {calm}");
-        assert!(lumpy > 1.3 * stiff && lumpy > 1.3 * calm);
-    }
-
     #[test]
     fn a_late_firmware_thins_the_start_of_a_line() {
         let first = |error: f32| {
