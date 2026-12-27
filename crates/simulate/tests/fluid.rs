@@ -233,19 +233,24 @@ fn a_crowded_block_neither_grows_nor_makes_plastic() {
     }
 }
 
-/// Single fast lines with travels between them, and lines that cross in the same layer, with the pressure in the nozzle and its advance.
+/// Slow lines and fast ones across them, with travels between: pressure advance pulls back on a travel what it had pushed, and that must not
+/// count as melt that has run out.
 #[test]
 fn fast_lines_that_cross_get_what_is_fed() {
     const FAR: f32 = 24.0;
-    let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM204 S10000\nM104 S215\nM140 S60\nM106 S255\n");
+    // 0.5 by 0.25 mm.
+    const WIDE: f32 = 0.1227;
+    let mut g = String::from(
+        "; printer_model = Bambu Lab A1\n; nozzle_volume = 92\n; nozzle_diameter = 0.4\nG90\nM83\nM204 S12000\nM205 X20 Y20\nM104 S220\nM140 S60\nM106 S255\n",
+    );
     for l in 1..=4 {
-        let z = l as f32 * 0.2;
-        g += &format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\n;TYPE:Sparse infill\n;WIDTH:0.45\nG1 Z{z:.1} F3000\n");
+        let z = l as f32 * 0.25;
+        g += &format!(";LAYER_CHANGE\n;Z:{z:.2}\n;HEIGHT:0.25\n;TYPE:Sparse infill\n;WIDTH:0.5\nG1 Z{z:.2} F3000\n");
         for i in 0..6 {
             let c = 22.0 + (i % 3) as f32 * 4.5;
             let ends = if i % 2 == 0 { [20.0, 20.0 + FAR] } else { [20.0 + FAR, 20.0] };
             let [a, b] = ends.map(|e| if i < 3 { [e, c] } else { [c, e] });
-            g += &format!("G1 X{} Y{} F30000\nG1 X{} Y{} E{} F24000\n", a[0], a[1], b[0], b[1], AREA * FAR / FILAMENT);
+            g += &format!("G1 X{} Y{} F42000\nG1 X{} Y{} E{} F{}\n", a[0], a[1], b[0], b[1], WIDE * FAR / FILAMENT, if i < 3 { 3600 } else { 26880 });
         }
     }
     let read: Toolpaths = read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses");
@@ -253,8 +258,8 @@ fn fast_lines_that_cross_get_what_is_fed() {
     (cfg.effects.flow, cfg.effects.seams) = (1.0, 1.0);
     let got = simulate(&read, &cfg, &(), &Cancel::new()).expect("runs");
     for l in 0..4 {
-        let share = volume(got.layer(l)) / (AREA * FAR * 6.0);
+        let share = volume(got.layer(l)) / (WIDE * FAR * 6.0);
         println!("layer {l}: {share:.3} of the filament");
-        //X assert!((share - 0.99).abs() < 0.04, "layer {l}: {share}");
+        assert!((share - 1.0).abs() < 0.015, "layer {l}: {share}");
     }
 }
