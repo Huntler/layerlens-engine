@@ -1,6 +1,7 @@
 //! Sequential interpreter: machine state, layers, deposition, widths, seams, arcs, and (optionally) the motion
 //! log.
 
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -52,6 +53,8 @@ struct Interp<'a> {
     used: [bool; 16],
     /// The labelled objects so far, and the index of the one being printed.
     objects: Vec<ObjectBounds>,
+    /// Object id to its index: a file may name any number of objects, a search per name would never end.
+    object_index: BTreeMap<u32, usize>,
     object: Option<usize>,
     out_of_bed: u64,
     /// The end of the last extrusion in this layer, and whether a retraction (or wipe) followed it.
@@ -95,6 +98,7 @@ pub(crate) fn interpret(lexed: &Lexed, header: Header, opts: &Options, progress:
         report: Report::default(),
         used: [false; 16],
         objects: Vec::new(),
+        object_index: BTreeMap::new(),
         object: None,
         out_of_bed: 0,
         travel_from: None,
@@ -213,8 +217,7 @@ impl Interp<'_> {
                 self.mark(|s| s.feature = f as u8);
             }
             Cmd::Object(id) => {
-                let known = self.objects.iter().position(|o| o.id == id);
-                self.object = Some(known.unwrap_or_else(|| {
+                self.object = Some(*self.object_index.entry(id).or_insert_with(|| {
                     self.objects.push(ObjectBounds { id, bounds: Bounds::EMPTY });
                     self.objects.len() - 1
                 }));
@@ -489,7 +492,8 @@ impl Interp<'_> {
         } else if sweep <= 1e-9 || same {
             sweep += TAU;
         }
-        let err = (self.opts.arc_chord_error as f64).clamp(1e-4, r);
+        // Not `clamp`: it panics when an arc's radius is below the smallest chord error.
+        let err = (self.opts.arc_chord_error as f64).max(1e-4).min(r);
         let step = 2.0 * (1.0 - err / r).clamp(-1.0, 1.0).acos();
         let n = ((sweep.abs() / step.max(1e-4)).ceil() as usize).clamp(1, 4096);
         let mut pts = Vec::with_capacity(n + 1);

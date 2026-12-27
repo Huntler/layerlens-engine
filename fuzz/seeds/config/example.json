@@ -1,0 +1,2 @@
+{"version": 1, "method": "process", "seed": 7, "printer": {"kinematics": "bedslinger", "x": {"frequency_hz": 45}, "input_shaper": {"type": "mzv"}, "chamber_c": null},
+ "walls": {"softness": 2}, "materials": {"PLA": {"melt_c": 200}}, "effects": {"ringing": 0.5}}

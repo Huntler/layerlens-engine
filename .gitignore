@@ -1,2 +1,6 @@
 target/
 .DS_Store
+# Fuzzing output (the corpus and findings of fuzz/run.sh).
+fuzz/target/
+fuzz/artifacts/
+fuzz/corpus/

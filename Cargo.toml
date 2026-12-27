@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optics", "crates/voxel", "crates/beads", "crates/simulate", "crates/inspect", "crates/optimize", "crates/render", "crates/egui"]
+# The fuzz targets are a workspace of their own: they need a nightly toolchain.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
