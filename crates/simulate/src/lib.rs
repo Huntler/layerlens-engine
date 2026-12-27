@@ -15,6 +15,7 @@
 
 mod collapse;
 pub mod config;
+mod film;
 mod flow;
 mod ground;
 mod heat;
