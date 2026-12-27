@@ -37,6 +37,8 @@ ab_glyph = "0.2"
 log = "0.4"
 thiserror = "2"
 pollster = "0.4"
+# Vector instructions of the processor at hand, without unsafe code here.
+pulp = { version = "0.22", default-features = false, features = ["std", "x86-v3"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
