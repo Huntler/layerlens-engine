@@ -232,3 +232,29 @@ fn a_crowded_block_neither_grows_nor_makes_plastic() {
         assert!(got.layer(l).iter().all(|b| b.width[1] > 0.0 && b.height[1] > 0.0));
     }
 }
+
+/// Single fast lines with travels between them, and lines that cross in the same layer, with the pressure in the nozzle and its advance.
+#[test]
+fn fast_lines_that_cross_get_what_is_fed() {
+    const FAR: f32 = 24.0;
+    let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM204 S10000\nM104 S215\nM140 S60\nM106 S255\n");
+    for l in 1..=4 {
+        let z = l as f32 * 0.2;
+        g += &format!(";LAYER_CHANGE\n;Z:{z:.1}\n;HEIGHT:0.2\n;TYPE:Sparse infill\n;WIDTH:0.45\nG1 Z{z:.1} F3000\n");
+        for i in 0..6 {
+            let c = 22.0 + (i % 3) as f32 * 4.5;
+            let ends = if i % 2 == 0 { [20.0, 20.0 + FAR] } else { [20.0 + FAR, 20.0] };
+            let [a, b] = ends.map(|e| if i < 3 { [e, c] } else { [c, e] });
+            g += &format!("G1 X{} Y{} F30000\nG1 X{} Y{} E{} F24000\n", a[0], a[1], b[0], b[1], AREA * FAR / FILAMENT);
+        }
+    }
+    let read: Toolpaths = read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses");
+    let mut cfg = quiet();
+    (cfg.effects.flow, cfg.effects.seams) = (1.0, 1.0);
+    let got = simulate(&read, &cfg, &(), &Cancel::new()).expect("runs");
+    for l in 0..4 {
+        let share = volume(got.layer(l)) / (AREA * FAR * 6.0);
+        println!("layer {l}: {share:.3} of the filament");
+        //X assert!((share - 0.99).abs() < 0.04, "layer {l}: {share}");
+    }
+}

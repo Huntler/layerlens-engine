@@ -6,7 +6,10 @@ use std::sync::Arc;
 use layerlens_beads::{Bead, BeadPrint, Bvh, FALLEN, Note, NoteKind, Part, Placement, STRING, build, nominal};
 use layerlens_gcode::{Cancel, Options, read_bytes, read_path, synth};
 use layerlens_inspect::{Finding, Kind, Looks, Severity, find, look, probe};
-use layerlens_simulate::{config::SimConfig, simulate};
+use layerlens_simulate::{
+    config::{Method, SimConfig},
+    simulate,
+};
 use layerlens_toolpath::{Feature, Toolpaths};
 
 fn tree(print: &BeadPrint) -> Bvh {
@@ -114,7 +117,8 @@ fn a_probe_measures_the_line_it_touches() {
 fn demo(name: &str, seed: u64) -> Option<(Toolpaths, BeadPrint)> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo_assets").join(name);
     let paths = path.exists().then(|| read_path(&path, &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("reads"))?;
-    let print = simulate(&paths, &SimConfig { seed, ..Default::default() }, &(), &Cancel::new()).expect("simulates");
+    // Whole prints many times over: the flow of the melt would take an hour.
+    let print = simulate(&paths, &SimConfig { seed, method: Method::Process, ..Default::default() }, &(), &Cancel::new()).expect("simulates");
     Some((paths, print))
 }
 

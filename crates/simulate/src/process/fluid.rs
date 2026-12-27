@@ -369,7 +369,7 @@ impl State<'_> {
         self.strand = Some((key, sinks));
         self.scar[1] += long;
         let Some(flowing) = &mut self.flowing else { return };
-        (flowing.tail, flowing.rest) = (Some(segment.b), self.tip.stored);
+        (flowing.tail, flowing.rest) = (Some(segment.b), self.tip.stored - self.pushed);
         flowing.pending.push_back(Pending {
             plain: *plain,
             on,
@@ -397,7 +397,8 @@ impl State<'_> {
         }
         let seams = if plain.flags & SEAM != 0 { self.job.cfg.effects.seams } else { 1.0 };
         // On the way here no more than a drop has run out of what there was at the end of the path before. What that one took is gone.
-        let had = self.flowing.as_ref().map_or(rest, |f| f.rest);
+        // Pressure advance has pulled back on the way what it had pushed, so it is left out.
+        let had = self.flowing.as_ref().map_or(rest, |f| f.rest + self.pushed);
         let stored = self.tip.stored.max(had.min(rest) - super::DROOLS * self.tip.full);
         self.tip.stored = rest + seams * (stored - rest);
     }

@@ -1,8 +1,18 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-255 constants, 78 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+295 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
+
+## `channel.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `RINGS` | `8` | Rings of the profile that leaves the tip, all of the same area. |
+| `CELLS` | `28` | Rings of the radial grid. |
+| `CROWD` | `1.5` | How much the radial grid crowds towards the wall: the faces are at `1 − (1 − i/N)^CROWD`. |
+| `STEPS` | `[36, 20, 16]` | Steps along the melt zone, the cone and the bore. |
+| `GLASS` | `12.0 * std::f64::consts::LN_10` | Viscosity of a plastic below its softening temperature, ln(Pa·s): 10¹² Pa·s, a glass (as in [`crate::polymer`]). |
 
 ## `collapse.rs`
 
@@ -21,6 +31,39 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `WAIT` | `1.0` | The nozzle's way between two lines is followed for at most so many steps, and a wait for so long, s. |
 | `ROUND` | `0.2146` | Part of a line's cross-section that its round sides leave out, in heights: `1 − π/4`. |
 | `EMPTIES` | `0.6` | A retraction of this much takes the pressure off the nozzle and draws the melt back into it, off what hangs there, mm³ (estimated: about what a direct drive holds under pressure, see [`nozzle`](crate::nozzle)). |
+
+## `cooling.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `FILM` | `6` | Layers of the melt film a line starts with, from the plastic below up. |
+| `POINTS` | `12` | Points of the cooling curve, and the first and the last of their times, s. |
+| `CURVE_S` | `[1e-3, 20.0]` | Points of the cooling curve, and the first and the last of their times, s. |
+| `DEPTH` | `4.0` | The plastic below is followed down to here at least, mm: within [`CURVE_S`] the heat gets about 2 mm far. |
+| `LONGEST_S` | `600.0` | A line that has not set by now is taken never to do so, s. |
+| `DAMPED` | `6` | Steps after a change at a face that are fully implicit, to damp the jump, and the weight of the new temperature after them: a little over a half, second order in time but for this. |
+| `WEIGHT` | `0.55` | Steps after a change at a face that are fully implicit, to damp the jump, and the weight of the new temperature after them: a little over a half, second order in time but for this. |
+
+## `film.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `LAYERS` | `6` | Layers of the film, from the part up to the nozzle. |
+| `RIM` | `5.0` | The window reaches so many cells past the nozzle's face. |
+| `CONE` | `1.0` | The nozzle outside its flat face goes up by this much per mm (a cone of 90°, typical): what stands higher it melts and pushes away. |
+| `RISES` | `0.25` | Melt that comes out from below the face goes on to the side, and its surface rises by this much per mm (fitted to the heights and widths of the full flow solutions in the tests). |
+| `MELTS` | `0.1` | What stands higher than this below the nozzle's face, in bores, the hot metal melts and pushes away: heat goes 0.06 mm deep into plastic in the 10 ms the face takes to pass. |
+| `BLOCKS` | `0.6` | The nozzle runs into what stands higher than this above its face, mm, and does not get through. |
+| `MOUTH` | `0.5` | Above the bore there is no face but melt that moves along: it acts like a face this much further up, in radii of the bore, in the middle (estimated; the pressure there is nearly even in any case). |
+| `YIELDS` | `2e7` | More pressure than this the plastic around does not hold, Pa: it yields, and the nozzle and the part give way (yield strength of warm plastics, typical). The melt that then does not fit stays where it is, thicker than the gap. |
+| `SLIPS` | `1e6` | More shear stress than this a melt does not carry, Pa: it slips on the wall (from 0.1 to 0.5 MPa on, Hatzikiriakos 2012; higher here because the thinning of the viscosity has part of it already). |
+| `ROUNDS` | `60` | Rounds of the pressure solver in a step, its over-relaxation, and the share of the flow by which it may be wrong. |
+| `OVER` | `1.6` | Rounds of the pressure solver in a step, its over-relaxation, and the share of the flow by which it may be wrong. |
+| `EXACT` | `2e-3` | Rounds of the pressure solver in a step, its over-relaxation, and the share of the flow by which it may be wrong. |
+| `HEATS` | `5` | Rounds of the solver for the heat in a step. |
+| `SLOWEST` | `0.1` | Slowest shear the viscosity is looked up for, 1/s, and the stiffest a skin gets, Pa·s: more changes nothing. |
+| `STIFFEST` | `1e8` | Slowest shear the viscosity is looked up for, 1/s, and the stiffest a skin gets, Pa·s: more changes nothing. |
+| `TABLE` | `[0.0, 420.0]` | Coldest and hottest temperature of the table of viscosities, °C. |
 
 ## `flow.rs`
 
@@ -56,8 +99,8 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 |---|---|---|
 | `CELL` | `2.0` | Cell of the grid that remembers when plastic last landed, mm. |
 | `BED_REACH` | `10.0` | The bed's warmth fades over this height, mm (estimated). |
-| `STILL` | `10.0` | Heat carried off by still air, and what a full fan adds, W/(m²·K) (typical values for FFF). |
-| `FAN` | `40.0` | Heat carried off by still air, and what a full fan adds, W/(m²·K) (typical values for FFF). |
+| `STILL` | `25.0` | Heat carried off by still air and by radiation, W/(m²·K) (fitted to measured PLA, arXiv:2305.04307), and what a full part fan adds (from the cooling of a line of PLA seen by an infrared camera, Herder et al., Smart Mater. Struct. 2026, 35, 065039). |
+| `FAN` | `135.0` | Heat carried off by still air and by radiation, W/(m²·K) (fitted to measured PLA, arXiv:2305.04307), and what a full part fan adds (from the cooling of a line of PLA seen by an infrared camera, Herder et al., Smart Mater. Struct. 2026, 35, 065039). |
 | `NEUTRAL_SPEED` | `120.0` | Speed at which a surface has its neutral gloss, mm/s (estimated). |
 | `REACH` | `10.0` | How far in from its edge a layer still shrinks against the one it is fused to, mm (estimated). |
 | `BED_C` | `60.0` | Temperatures to take when the file names none, °C. |
@@ -92,12 +135,19 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `EMPTY` | `0.08` | A cell with less plastic than this is air. |
 | `NONE` | `u32::MAX` | Nothing: no island. |
 
+## `materials.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `STEPS` | `6.0` | The step in the heat capacity at the glass transition is spread over this range to both sides, K (typical of DSC curves). |
+| `ROOM_C` | `25.0` | Room temperature, at which filament is measured and fed, °C. |
+
 ## `melt.rs`
 
 | Name | Value | What it is, unit, source |
 |---|---|---|
 | `WIRE` | `[45.0, 255.0]` | Heat a 0.4 mm wire loses to still air, and on top of it to the part fan at full speed, W/(m²·K) (Churchill-Bernstein for a cylinder in air of about 3 m/s). |
-| `USUAL` | `2.929e-5` | How much a PLA line flows before it sets, at 215 °C with the fan in 25 °C air, 1/Pa: the neutral case. |
+| `USUAL` | `9.802e-5` | How much a PLA line flows before it sets, at 215 °C with the fan in 25 °C air, 1/Pa: the neutral case. |
 
 ## `nozzle.rs`
 
@@ -137,8 +187,35 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `WLF` | `51.6` | The temperature part of the viscosity's WLF curve, K (universal value). |
 | `GLASS` | `12.0` | Below this viscosity's power of ten nothing is a melt any more, Pa·s: a glass. |
 | `SOFTENS` | `20.0` | The glass gets soft over this range above its setting temperature, K (typical for amorphous plastics). |
+| `HEALS` | `3.8` | A seam takes so many times as long to heal as the viscosity alone says: 23 against 6 ms for a printed PLA at 190 °C (Lacambra-Andreu et al., Rheol. Acta 2022). |
 | `PLOUGHED` | `500.0` | How fast plastic is sheared that the nozzle ploughs through, 1/s (0.1 mm at 50 mm/s, estimated). |
-| `ASA` | `Polymer { d1_pa_s: 7.0e12, ..ABS }` | ASA: as [`ABS`], a little stiffer when hot (estimated). |
+| `ASA` | `Polymer { d1_pa_s: 3.5e12, ..ABS }` | ASA: as [`ABS`], a little stiffer when hot (estimated). |
+
+## `process/fluid.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `FLOOR` | `0.3` | Melt that sticks out over an edge by this much of a layer makes a floor for the next one. |
+| `EVENS` | `6.0` | The pressure below the nozzle acts back on the melt in it evened out over this many cells: the grid makes it flicker. |
+| `TESTS` | `8.0` | A test line that long says what pressure a printer is tuned for, in bores. |
+| `WIDEST` | `2.5` | So many times as wide as planned a line gets at most. At a sharp turn all that was pushed out of it is nearest to one point: it goes on along the line instead. |
+| `EVENLY` | `1.0` | Over this length what a cross-section has too much is taken off the next ones, mm. |
+| `LEAST` | `0.05` | At least this share of a line stays when the nozzle ploughs through it: the trace is still there. |
+| `BEHIND` | `0.35` | A cross-section is taken once the nozzle is this much further than its face reaches, mm. |
+
+## `process/land.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `SIDE` | `64` | Cells along a side of a tile. |
+
+## `process/trail.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `PIECE` | `0.1` | Length of the pieces of the path in which the plastic is counted, mm, and over how much of it a cross-section is taken, mm. |
+| `OVER` | `0.2` | Length of the pieces of the path in which the plastic is counted, mm, and over how much of it a cross-section is taken, mm. |
+| `LATELY` | `200` | The last so many steps of the nozzle are looked at for the nearest one. |
 
 ## `process.rs`
 
@@ -316,8 +393,6 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `SAFE` | `0.85` | Longest step, s, and the share of the stable one that is taken. |
 | `EMPTY` | `0.05` | A cell with less plastic than this is air. |
 | `QUIET` | `5e-4` | A slab rests once nothing in it changes faster than this, K/s. |
-| `STILL` | `10.0` | Heat a face loses to still air, with what it radiates (typical for FFF), and what the part fan adds right below the nozzle, W/(m²·K): a jet of 5 m/s and 10 mm that hits a plate has a Nusselt number of about 35 (estimated). |
-| `FAN` | `90.0` | Heat a face loses to still air, with what it radiates (typical for FFF), and what the part fan adds right below the nozzle, W/(m²·K): a jet of 5 m/s and 10 mm that hits a plate has a Nusselt number of about 35 (estimated). |
 | `JET` | `18.0` | How far the part fan's air reaches along the part and down its sides, mm (estimated). |
 | `DOWN` | `12.0` | How far the part fan's air reaches along the part and down its sides, mm (estimated). |
 | `BEHIND` | `0.35` | What a face that looks away from the jet still gets of it (estimated). |

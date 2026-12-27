@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.0-rc.3
+
+The simulation is a model of the fluid now, not of lines. Correct first: it is slow, and making it faster is the next step.
+
+### New
+
+- `Method::Fluid`, the new default: the flow and heat of the melt in the hot end, a film of melt below the nozzle over the real surface of
+  the part, and the cooling of each line through its height. Widths, heights, ridges, gaps and lumps follow from the flow.
+- The filament in the G-code (`E`) decides how much plastic comes out, no longer the line width in the comments. A flow ratio shows.
+- `Method::Process` keeps the older model of lines, which is many times faster. The optimizer always uses it.
+- Viscosity of PLA, PETG, ABS, PC and nylon, and their heat capacity over the temperature, from measurements.
+- Heat loss to air and the time a seam takes to heal follow measurements; welds come out different from before.
+- Settings: `fluid.face`, `fluid.melt_zone_mm`, `fluid.cells`, `printer.z_stiffness_n_mm`, `printer.feeds`.
+
+### Known limits
+
+- Minutes for a small print, hours for a large one, see the README.
+- The force on the nozzle is only right within a factor of 4, and the pressure of ABS a third too low.
+- The melt does not swell behind the bore, and the flow model has not been compared with a printed and measured line.
+
 ## 0.1.0-rc.1
 
 First release candidate, used by [LayerLens](https://github.com/Huntler/LayerLens) v0.1.0-rc.1.

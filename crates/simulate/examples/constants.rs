@@ -1,6 +1,6 @@
 //! Writes the table of all constants of the simulation from their comments in the source:
 //! `cargo run -p layerlens-simulate --example constants > CONSTANTS.md`
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Every constant of a file before its tests: name, value and comment. One comment can stand for several in a row.
 fn constants(source: &str) -> Vec<(String, String, String)> {
@@ -17,7 +17,7 @@ fn constants(source: &str) -> Vec<(String, String, String)> {
             continue;
         }
         fresh = true;
-        let line = line.trim_start_matches("pub(crate) ").trim_start_matches("pub ");
+        let line = line.trim_start_matches("pub(crate) ").trim_start_matches("pub(super) ").trim_start_matches("pub ");
         let Some((name, rest)) = line.strip_prefix("const ").and_then(|l| l.split_once(':')) else {
             if !line.starts_with("#[") {
                 comment.clear();
@@ -40,7 +40,11 @@ fn constants(source: &str) -> Vec<(String, String, String)> {
 
 fn main() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&folder).expect("the source").map(|f| f.expect("a file").path()).collect();
+    let list = |folder: &Path| std::fs::read_dir(folder).expect("the source").map(|f| f.expect("a file").path()).collect::<Vec<_>>();
+    let mut files = list(&folder);
+    // The parts of a module lie in a folder of its name.
+    files.extend(list(&folder).iter().filter(|f| f.is_dir()).flat_map(|f| list(f)));
+    files.retain(|f| f.extension().is_some_and(|e| e == "rs"));
     files.sort();
     let (mut all, mut guessed) = (0, 0);
     let mut text = String::new();
@@ -51,7 +55,7 @@ fn main() {
         }
         text += &format!(
             "\n## `{}`\n\n| Name | Value | What it is, unit, source |\n|---|---|---|\n",
-            file.file_name().unwrap_or_default().to_string_lossy()
+            file.strip_prefix(&folder).unwrap_or(&file).to_string_lossy()
         );
         for (name, value, comment) in own {
             all += 1;
