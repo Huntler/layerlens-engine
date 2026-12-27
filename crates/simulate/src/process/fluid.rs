@@ -100,6 +100,8 @@ pub(super) struct Flowing {
     /// Number of the first piece of a line of this layer, what the nozzle has taken from pieces since, mm³, and per bead of the layer the
     /// part of the paths it stands for, in pieces.
     layer: u32,
+    /// The same for the layer below.
+    below: u32,
     taken: HashMap<u32, f32>,
     whose: Vec<Whose>,
     /// Plastic that is still to be taken off the lines that follow, mm³.
@@ -128,6 +130,7 @@ impl Flowing {
             left: Vec::new(),
             lift: 0.0,
             layer: 0,
+            below: 0,
             taken: HashMap::new(),
             whose: Vec::new(),
             owes: 0.0,
@@ -196,11 +199,14 @@ impl Flowing {
             };
             let area = cell * cell;
             let at = self.film.middle(l.cell);
-            // Plastic stays with its line; only what the nozzle takes away or adds changes hands. The layers below are done, so what
-            // is taken from them is missing in the new line.
+            // Plastic stays with its line; only what the nozzle takes away or adds changes hands. What it melts off the layer below lies in
+            // the new line from now on. Those further down are done, so what is taken from them is missing in the new line.
             let had = self.land.owner(l.cell);
             let mut volume = (cold - l.dug) * area;
-            if volume < 0.0 && had >= self.layer {
+            if l.dug > 0.0 && (self.below..self.layer).contains(&had) {
+                *self.taken.entry(had).or_default() += l.dug * area;
+                volume = cold * area;
+            } else if volume < 0.0 && had >= self.layer {
                 *self.taken.entry(had).or_default() -= volume;
                 volume = 0.0;
             }
@@ -651,9 +657,12 @@ impl State<'_> {
         let whose = std::mem::take(&mut f.whose);
         let taken = std::mem::take(&mut f.taken);
         // The next path begins behind these pieces.
-        f.layer = f.trail.number(f32::MAX) + 1;
+        let next = f.trail.number(f32::MAX) + 1;
+        let (first, layer) = (self.first, std::mem::replace(&mut f.layer, next));
+        f.below = layer;
         let mut changed = Vec::new();
-        for Whose { id, way: [from, to], share } in whose {
+        for Whose { id, way: [from, to], share } in &whose {
+            let (id, from, to) = (*id, *from, *to);
             let lost: f32 = share
                 * (from as u32..=to as u32)
                     .filter_map(|k| taken.get(&k).map(|v| v * ((to.min(k as f32 + 1.0) - from.max(k as f32)).clamp(0.0, 1.0))))
@@ -665,12 +674,15 @@ impl State<'_> {
             for k in 0..2 {
                 let (w, h, left) = (b.width[k], b.height[k], area_of(b, k) * stays);
                 let flat = (w - (w * w - 4.0 * ROUND * left).max(0.0).sqrt()) / (2.0 * ROUND);
-                let new = flat.max(h.min(high)).min(h);
+                // The layer below was melted from above, this one from the side.
+                let new = if id < first { flat } else { flat.max(h.min(high)) }.min(h);
                 (b.width[k], b.height[k]) = (left / new + ROUND * new, new);
                 if k == 0 { b.a[2] -= 0.5 * (h - new) } else { b.b[2] -= 0.5 * (h - new) }
             }
             changed.push(id);
         }
+        // The next layer can still take from this one.
+        f.whose = whose.into_iter().filter(|w| w.id >= first).collect();
         // Lines have no steps where their beads meet.
         for id in changed {
             if let Some([a, b]) = self.beads.get_mut(id..id + 2).and_then(|two| two.first_chunk_mut::<2>())
