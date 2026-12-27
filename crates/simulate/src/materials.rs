@@ -39,6 +39,47 @@ pub struct MaterialProps {
     pub polymer: Polymer,
 }
 
+/// The step in the heat capacity at the glass transition is spread over this range to both sides, K (typical of DSC curves).
+const STEPS: f32 = 6.0;
+/// Room temperature, at which filament is measured and fed, °C.
+pub(crate) const ROOM_C: f32 = 25.0;
+
+impl MaterialProps {
+    /// Specific heat at a temperature, J/(g·K): it steps up where the glass softens.
+    pub(crate) fn heat_at(&self, temp: f32) -> f32 {
+        let melt = ((temp - self.set_temp_c) / (2.0 * STEPS) + 0.5).clamp(0.0, 1.0);
+        self.heat_capacity_j_gk * (self.polymer.cold_heat + (1.0 - self.polymer.cold_heat) * melt)
+    }
+
+    /// Heat in a gram against that at the softening temperature, J/g.
+    pub(crate) fn enthalpy(&self, temp: f32) -> f32 {
+        let (cold, x) = (self.polymer.cold_heat, (temp - self.set_temp_c).clamp(-STEPS, STEPS));
+        // The integral of `heat_at` over the ramp, and the even parts beside it.
+        let ramp = |x: f32| cold * x + (1.0 - cold) * (x + STEPS).powi(2) / (4.0 * STEPS);
+        let even = if temp > self.set_temp_c { 1.0 } else { cold };
+        self.heat_capacity_j_gk * (ramp(x) - ramp(0.0) + even * (temp - self.set_temp_c - x))
+    }
+
+    /// Temperature at which a gram holds this much heat against the softening temperature, °C: [`Self::enthalpy`] turned round.
+    pub(crate) fn temp_of(&self, enthalpy: f32) -> f32 {
+        let mut temp = self.set_temp_c + enthalpy / self.heat_capacity_j_gk;
+        for _ in 0..8 {
+            let step = (self.enthalpy(temp) - enthalpy) / self.heat_at(temp);
+            temp -= step;
+            if step.abs() < 1e-3 {
+                break;
+            }
+        }
+        temp
+    }
+
+    /// Volume at a temperature against that at room temperature: the glass grows slowly, the melt faster.
+    pub(crate) fn swollen(&self, temp: f32) -> f32 {
+        let glass = 3.0 * self.expansion_per_k * (temp.min(self.set_temp_c) - ROOM_C);
+        1.0 + glass + self.polymer.melt_expands * (temp - self.set_temp_c).max(0.0)
+    }
+}
+
 /// PLA: the reference material and the source of the neutral values.
 pub const PLA: MaterialProps = MaterialProps {
     density_g_cm3: 1.24,     // sourced (typical data sheet)
@@ -332,6 +373,21 @@ impl MaterialOverride {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heat_and_volume_grow_with_the_temperature() {
+        for (name, m) in BUILTIN {
+            let mut sum = 0.0;
+            for k in 0..220 {
+                let t = 20.0 + k as f32;
+                sum += m.heat_at(t + 0.5);
+                assert!(((m.enthalpy(t + 1.0) - m.enthalpy(20.0)) - sum).abs() < 0.02 * sum + 0.05, "{name} at {t}");
+                assert!((m.temp_of(m.enthalpy(t)) - t).abs() < 0.05, "{name}: {} is not {t}", m.temp_of(m.enthalpy(t)));
+            }
+            let melt = m.swollen(m.nozzle_c);
+            assert!(m.swollen(ROOM_C) == 1.0 && melt > 1.05 && melt < 1.2, "{name}: {melt}");
+        }
+    }
 
     #[test]
     fn kinds_match_loosely() {

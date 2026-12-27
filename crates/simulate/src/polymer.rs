@@ -53,6 +53,10 @@ pub struct Polymer {
     pub plateau_pa: f32,
     /// Heat conduction, W/(m·K).
     pub conducts: f32,
+    /// Specific heat of the glass, as a share of that of the melt.
+    pub cold_heat: f32,
+    /// Growth of the melt's volume per kelvin, 1/K.
+    pub melt_expands: f32,
     /// How it crystallises, if it does.
     pub crystals: Option<Crystals>,
     /// Stiffness along a line against across it; above 1 for short fibres.
@@ -70,6 +74,8 @@ pub const PLA: Polymer = Polymer {
     set_c: 60.0,
     plateau_pa: 1.0e6, // typical for polylactide
     conducts: 0.13,    // sourced (typical data sheet)
+    cold_heat: 0.65,
+    melt_expands: 7.4e-4,
     // Printed parts stay glassy: without nucleating agents the half time is more than an hour at 100 °C (92.7 min for neat
     // PLA 2003D, Polymers 2022, 14, 4305).
     crystals: Some(Crystals { melts_c: 155.0, best_c: 100.0, half_s: 5560.0, most: 0.35, heat_j_g: 93.0, shrinks: 0.02 }),
@@ -85,6 +91,8 @@ pub const PETG: Polymer = Polymer {
     set_c: 80.0,
     plateau_pa: 1.5e6,
     conducts: 0.20,
+    cold_heat: 0.70,
+    melt_expands: 6.5e-4,
     crystals: None,
     fibres: 1.0,
 };
@@ -98,6 +106,8 @@ pub const ABS: Polymer = Polymer {
     set_c: 100.0,
     plateau_pa: 3.0e5,
     conducts: 0.18,
+    cold_heat: 0.65,
+    melt_expands: 5.8e-4,
     crystals: None,
     fibres: 1.0,
 };
@@ -113,6 +123,8 @@ pub const TPU: Polymer = Polymer {
     set_c: 45.0,
     plateau_pa: 5.0e6,
     conducts: 0.19,
+    cold_heat: 0.85,
+    melt_expands: 6.5e-4,
     crystals: None,
     fibres: 1.0,
 };
@@ -127,6 +139,8 @@ pub const PC: Polymer = Polymer {
     set_c: 140.0,
     plateau_pa: 2.6e6,
     conducts: 0.25,
+    cold_heat: 0.68,
+    melt_expands: 5.8e-4,
     crystals: None,
     fibres: 1.0,
 };
@@ -140,6 +154,8 @@ pub const PA: Polymer = Polymer {
     set_c: 60.0,
     plateau_pa: 1.0e6,
     conducts: 0.25,
+    cold_heat: 0.65,
+    melt_expands: 7.0e-4,
     crystals: Some(Crystals { melts_c: 200.0, best_c: 130.0, half_s: 12.0, most: 0.30, heat_j_g: 230.0, shrinks: 0.03 }),
     fibres: 1.0,
 };
@@ -153,6 +169,8 @@ pub const PP: Polymer = Polymer {
     set_c: 80.0,
     plateau_pa: 4.0e5,
     conducts: 0.20,
+    cold_heat: 0.75,
+    melt_expands: 8.0e-4,
     crystals: Some(Crystals { melts_c: 150.0, best_c: 80.0, half_s: 3.0, most: 0.45, heat_j_g: 207.0, shrinks: 0.045 }),
     fibres: 1.0,
 };
