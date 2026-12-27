@@ -196,15 +196,16 @@ impl Flowing {
             };
             let area = cell * cell;
             let at = self.film.middle(l.cell);
-            // What the nozzle ploughs up of a line of this layer belongs to the new line from now on. The layers below are done.
+            // Plastic stays with its line; only what the nozzle takes away or adds changes hands. The layers below are done, so what
+            // is taken from them is missing in the new line.
             let had = self.land.owner(l.cell);
-            let mut volume = cold * area;
-            if l.dug > 0.0 && had >= self.layer {
-                *self.taken.entry(had).or_default() += l.dug * area;
-            } else {
-                volume -= l.dug * area;
+            let mut volume = (cold - l.dug) * area;
+            if volume < 0.0 && had >= self.layer {
+                *self.taken.entry(had).or_default() -= volume;
+                volume = 0.0;
             }
-            let owner = self.trail.count(&trail::Laid { at, volume, room, above: above * area, temps: l.temps });
+            let new = self.trail.count(&trail::Laid { at, volume, room, above: volume.max(0.0) * above / cold.max(1e-6), temps: l.temps });
+            let owner = if had >= self.layer && l.dug > 0.5 * cold { had } else { new };
             self.land.set(l.cell, top, time, owner);
         }
     }
