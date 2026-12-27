@@ -44,11 +44,12 @@ fn across(gap: f32, held: bool) -> Toolpaths {
     printed(gap, held, 220, 255)
 }
 
-/// The same at a nozzle temperature and a fan speed (0 to 255).
+/// The same at a nozzle temperature and a fan speed (0 to 255). The width is given, so that the plastic in a line does not hang on how
+/// the parser reads it from E.
 fn printed(gap: f32, held: bool, nozzle: u32, fan: u32) -> Toolpaths {
     let mut g = format!("; nozzle_diameter = 0.4\nG90\nM83\nM104 S{nozzle}\nM106 S{fan}\n");
     for l in 1..=50 {
-        g += &format!(";LAYER_CHANGE\n;Z:{:.1}\n;HEIGHT:0.2\n;TYPE:Perimeter\nG1 Z{:.1} F3000\n", l as f32 * 0.2, l as f32 * 0.2);
+        g += &format!(";LAYER_CHANGE\n;Z:{:.1}\n;HEIGHT:0.2\n;TYPE:Perimeter\n;WIDTH:0.421\nG1 Z{:.1} F3000\n", l as f32 * 0.2, l as f32 * 0.2);
         for x in [50.0, 50.0 + gap] {
             g += &format!("G1 X{x} Y10 F6000\nG1 X{x} Y30 E0.7 F3000\n");
         }
@@ -74,14 +75,14 @@ fn a_bridge_holds_and_a_loose_line_falls() {
 }
 
 /// A loose line that starts on a wall stays on it, and hangs lower the hotter it is. How a single one swings and folds is
-/// a matter of chance, so the mean of a few lengths counts. The fan is no matter of more or less: it sets the line sooner, but its
+/// a matter of chance, so the mean of a dozen lengths counts. The fan is no matter of more or less: it sets the line sooner, but its
 /// air also pushes harder than the weight pulls.
 #[test]
 fn heat_decides_how_far_a_loose_line_droops() {
     let droop = |nozzle: u32, fan: u32| {
         let mut cfg = config(1.0);
         cfg.effects.warping = 0.0;
-        let lengths = [3.0, 5.0, 8.0];
+        let lengths = [3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5];
         let sum: f32 = lengths
             .iter()
             .map(|long| {

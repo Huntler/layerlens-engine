@@ -38,6 +38,10 @@ fn close(name: &str, got: f64, want: f64) {
     assert!(err < 0.02, "{name}: {got:.1} mm³, the slicer reports {want:.1} ({:.1}%)", err * 100.0);
 }
 
+/// How far a line of CuraEngine reaches past its plan on each side. It plans lines as boxes, `width × height`; the same plastic
+/// with round sides is wider by `(1 − π/4) · height`. The other slicers plan with round sides.
+const CURA_WIDER: f32 = 0.5 * (1.0 - std::f32::consts::FRAC_PI_4) * LAYER;
+
 /// Layer count, layer Z and the model's box, all from the geometry. `origin` is where the slicer put the
 /// 20 × 20 mm footprint on its bed.
 #[track_caller]
@@ -47,7 +51,8 @@ fn check_shape(name: &str, p: &Toolpaths, origin: f32, height: f32) {
     for (i, l) in p.layers.iter().enumerate() {
         assert!((l.z_top - (i + 1) as f32 * LAYER).abs() < 1e-3 && (l.height - LAYER).abs() < 1e-3, "{name}: layer {i} {} {}", l.z_top, l.height);
     }
-    let (min, max) = ([origin, origin, 0.0], [origin + 20.0, origin + 20.0, height]);
+    let past = if p.report.flavour == Flavour::Cura { CURA_WIDER } else { 0.0 };
+    let (min, max) = ([origin - past, origin - past, 0.0], [origin + 20.0 + past, origin + 20.0 + past, height]);
     for k in 0..3 {
         let b = p.model_bounds;
         assert!((b.min[k] - min[k]).abs() < 0.01 && (b.max[k] - max[k]).abs() < 0.01, "{name}: bounds {b:?}");

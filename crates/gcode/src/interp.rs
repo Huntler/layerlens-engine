@@ -403,7 +403,8 @@ impl Interp<'_> {
             None => {
                 self.report.estimated_widths += 1;
                 if len >= self.opts.min_width_estimate_len as f64 {
-                    let w = (de * self.area / (len * h)) as f32;
+                    // The sides of a line are round, so it is wider than a box of the same plastic. The width comments mean the same.
+                    let w = (de * self.area / (len * h) + (1.0 - PI / 4.0) * h) as f32;
                     self.last_width = w.clamp(0.5 * nozzle, 2.5 * nozzle);
                 }
                 self.last_width
@@ -631,9 +632,9 @@ mod tests {
         assert!(p.layers[0].segments[0].seam_start);
         assert!(!p.layers[0].segments[1].seam_start);
         assert_eq!(p.layers[0].segments[0].feature, Feature::OuterWall);
-        // Width from E: 0.5 mm³·area / (10 mm · 0.2 mm)
+        // Width from E: 0.5 mm³·area / (10 mm · 0.2 mm), and what the round sides leave out
         let area = std::f32::consts::PI * 0.875f32.powi(2);
-        let w = 0.5 * area / (10.0 * 0.2);
+        let w = 0.5 * area / (10.0 * 0.2) + (1.0 - std::f32::consts::PI / 4.0) * 0.2;
         assert!((p.layers[0].segments[0].width - w.clamp(0.2, 1.0)).abs() < 1e-3);
     }
 
