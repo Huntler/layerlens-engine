@@ -1,0 +1,46 @@
+# Fuzz targets (§16 A10). Needs a nightly toolchain and cargo-fuzz; `fuzz/run.sh` runs them all.
+[package]
+name = "layerlens-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+layerlens-gcode = { path = "../crates/gcode" }
+layerlens-simulate = { path = "../crates/simulate" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Its own workspace: the engine builds with stable, this does not.
+[workspace]
+
+[[bin]]
+name = "gcode"
+path = "fuzz_targets/gcode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "threemf"
+path = "fuzz_targets/threemf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "assembly"
+path = "fuzz_targets/assembly.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
