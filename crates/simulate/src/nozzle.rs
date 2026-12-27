@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use layerlens_toolpath::Header;
 
+use crate::channel::{self, RINGS, Shape};
 use crate::config::Printer;
 use crate::flow::FILAMENT;
 use crate::materials::MaterialProps;
@@ -60,6 +61,9 @@ pub(crate) struct Hotend {
     pub volume: f32,
     /// Length of the Bowden tube, mm; 0 for a direct drive.
     pub tube: f32,
+    /// Length of the melt zone, mm, when the flow in the hot end is solved ([`channel`](crate::channel)); without it one temperature
+    /// stands for all of the melt.
+    pub solved: Option<f32>,
 }
 
 /// How one melt runs through a hot end while it is as warm as it is: `P = pressure·(Q/flow)^thins`.
@@ -73,12 +77,21 @@ pub(crate) struct Channel {
     pub gives: f32,
     /// How warm the melt leaves, °C.
     pub exit_c: f32,
+    /// Temperature and relative speed of rings of the bore of the same area, the middle first.
+    pub rings: [[f32; 2]; RINGS],
 }
 
 impl Channel {
     /// Pressure at another flow, Pa.
     pub fn at(&self, flow: f32) -> f32 {
         self.pressure * (flow / self.flow).powf(self.thins)
+    }
+
+    /// The same channel with `[slow, usual]` Pa to push against at its end.
+    pub fn against(&self, [slow, usual]: [f32; 2]) -> Channel {
+        let pressure = self.pressure + usual;
+        let thins = (pressure / (self.at(SLOW * self.flow) + slow)).ln() / (1.0 / SLOW).ln();
+        Channel { pressure, thins: thins.clamp(0.2, 1.0), ..*self }
     }
 }
 
@@ -121,13 +134,21 @@ fn first(header: &Header, key: &str, least: f32) -> Option<f32> {
 }
 
 impl Hotend {
+    /// The same hot end with the flow in it solved over a melt zone of `long` mm, or as long as its volume makes it.
+    pub fn solve(self, long: Option<f32>) -> Self {
+        let channel = std::f32::consts::FRAC_PI_4 * CHANNEL * CHANNEL;
+        Hotend { solved: Some(long.unwrap_or((self.volume / channel).clamp(8.0, 60.0))), ..self }
+    }
+
     /// The hot end the file describes.
     pub fn new(header: &Header, printer: &Printer) -> Self {
+        let volume = first(header, "nozzle_volume", 5.0).unwrap_or(VOLUME).min(400.0);
         Hotend {
             bore: if header.nozzle_diameter > 0.05 { header.nozzle_diameter } else { 0.4 },
             melts: first(header, "filament_max_volumetric_speed", 1.0).unwrap_or(MELTS).min(60.0),
-            volume: first(header, "nozzle_volume", 5.0).unwrap_or(VOLUME).min(400.0),
+            volume,
             tube: printer.bowden_mm,
+            solved: None,
         }
     }
 
@@ -156,10 +177,20 @@ impl Hotend {
     /// to it. How warm the melt is depends on the time it spent inside, not on how fast it leaves now.
     pub fn channel(&self, material: &MaterialProps, [nozzle_c, air_c]: [f32; 2], flow: f32, mean: f32) -> Channel {
         let flow = flow.max(0.05);
+        if let Some(long_mm) = self.solved {
+            let shape = Shape { channel_mm: CHANNEL.max(self.bore), long_mm, cone_mm: CONE, bore_mm: self.bore, land_mm: BORE * self.bore };
+            let run = channel::melt(material, &shape, nozzle_c, air_c, mean);
+            // Another flow than the one that warmed the melt needs another pressure, but finds the same temperatures.
+            let [low, high] = [SLOW, 1.0].map(|f| self.pressure(material, run.exit_c, f * flow));
+            let thins = ((high / low).ln() / (1.0 / SLOW).ln()).clamp(0.2, 1.0);
+            let pressure = run.pressure * (flow / run.flow).powf(thins);
+            let rings = std::array::from_fn(|k| [run.rings_c[k], run.rings_v[k]]);
+            return Channel { flow, pressure, thins, gives: self.gives(material), exit_c: run.exit_c, rings };
+        }
         let exit_c = self.exit_c(nozzle_c, air_c, mean);
         let [low, pressure] = [SLOW, 1.0].map(|f| self.pressure(material, exit_c, f * flow));
         let thins = ((pressure / low).ln() / (1.0 / SLOW).ln()).clamp(0.2, 1.0);
-        Channel { flow, pressure, thins, gives: self.gives(material), exit_c }
+        Channel { flow, pressure, thins, gives: self.gives(material), exit_c, rings: [[exit_c, 1.0]; RINGS] }
     }
 
     /// Share of the flow that the gear loses against `pressure`.
@@ -241,7 +272,7 @@ mod tests {
     use crate::materials::{ABS, PETG, PLA, TPU};
     use crate::polymer::Polymer;
 
-    const V6: Hotend = Hotend { bore: 0.4, melts: 15.0, volume: 80.0, tube: 0.0 };
+    const V6: Hotend = Hotend { bore: 0.4, melts: 15.0, volume: 80.0, tube: 0.0, solved: None };
 
     #[test]
     fn a_tube_follows_hagen_and_poiseuille_and_the_power_law() {

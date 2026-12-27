@@ -27,12 +27,23 @@ pub(crate) const LAYERS: usize = 6;
 /// Cells across the bore of the nozzle: 0.05 mm for one of 0.4 mm.
 pub(crate) const ACROSS: f32 = 8.0;
 /// The window reaches so many cells past the nozzle's face.
-const RIM: f32 = 3.0;
-/// A gap thinner than this share of the bore lets nothing through.
-const SHUT: f32 = 0.02;
+const RIM: f32 = 5.0;
+/// The nozzle outside its flat face goes up by this much per mm (a cone of 90°, typical): surplus melt lies against it.
+const CONE: f32 = 1.0;
+/// What stands higher than this below the nozzle's face, in bores, the hot metal melts and pushes away: heat goes 0.06 mm deep into plastic
+/// in the 10 ms the face takes to pass.
+const MELTS: f32 = 0.1;
+/// The nozzle runs into what stands higher than this above its face, mm, and does not get through.
+const BLOCKS: f32 = 0.6;
 /// Above the bore there is no face but melt that moves along: it acts like a face this much further up, in radii of the bore, in the
 /// middle (estimated; the pressure there is nearly even in any case).
 const MOUTH: f32 = 0.5;
+/// More pressure than this the plastic around does not hold, Pa: it yields, and the nozzle and the part give way (yield strength of warm
+/// plastics, typical). The melt that then does not fit stays where it is, thicker than the gap.
+const YIELDS: f32 = 2e7;
+/// More shear stress than this a melt does not carry, Pa: it slips on the wall (from 0.1 to 0.5 MPa on, Hatzikiriakos 2012; higher here
+/// because the thinning of the viscosity has part of it already).
+const SLIPS: f32 = 1e6;
 /// Rounds of the pressure solver in a step, its over-relaxation, and the share of the flow by which it may be wrong.
 const ROUNDS: usize = 60;
 const OVER: f32 = 1.6;
@@ -149,6 +160,8 @@ pub(crate) struct Feels {
     pub force: [f32; 3],
     /// Heat the face and the friction gave to the melt, J.
     pub warms: f32,
+    /// Melt that found no way out of the bore, mm³.
+    pub stuck: f32,
 }
 
 /// Melt that the nozzle has left behind in a cell.
@@ -156,11 +169,15 @@ pub(crate) struct Feels {
 pub(crate) struct Left {
     /// Cell of the landscape.
     pub cell: [i32; 2],
+    /// Height of what was there before, mm.
+    pub ground: f32,
     /// Thickness of the melt, mm, and of the room there was for it below the face.
     pub thick: f32,
     pub room: f32,
     /// Nothing holds it from below.
     pub hangs: bool,
+    /// How much of it was there before and has been melted again, mm.
+    pub dug: f32,
     pub temps: [f32; LAYERS],
 }
 
@@ -172,8 +189,11 @@ struct Cell {
     thick: f32,
     since: f32,
     temps: [f32; LAYERS],
-    /// The gap when the nozzle was last above it, mm.
+    /// The gap up to the nozzle's height, mm, and whether there is nothing to hold the melt.
     room: f32,
+    hangs: bool,
+    /// How much of the melt was part of the ground, mm.
+    dug: f32,
 }
 
 /// How the melt can move at a place below the nozzle. Stays with the nozzle.
@@ -193,7 +213,7 @@ struct Flows {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Kind {
-    /// Not below the nozzle, or nothing below: melt lies free.
+    /// Away from the nozzle, or nothing below: melt lies free.
     #[default]
     Free,
     /// Between the face and the part.
@@ -212,8 +232,9 @@ pub(crate) struct Film {
     mid: [i32; 2],
     cells: Vec<Cell>,
     flows: Vec<Flows>,
-    /// Viscosity of every layer in the last step, Pa·s.
+    /// Viscosity of every layer, Pa·s, and its shear rate in the last step, 1/s.
     eta: Vec<[f32; LAYERS]>,
+    rates: Vec<[f32; LAYERS]>,
     /// Heat the friction makes in every layer, W/m³, and the shares of a layer in what pressure pushes and the face drags.
     rubs: Vec<[f32; LAYERS]>,
     shares: Vec<[[f32; 2]; LAYERS]>,
@@ -230,7 +251,8 @@ pub(crate) struct Film {
     pub rounds: u64,
 }
 
-const DRY: Cell = Cell { ground: Ground { top: f32::NEG_INFINITY, temp: 0.0 }, thick: 0.0, since: 0.0, temps: [0.0; LAYERS], room: 0.0 };
+const DRY: Cell =
+    Cell { ground: Ground { top: f32::NEG_INFINITY, temp: 0.0 }, thick: 0.0, since: 0.0, temps: [0.0; LAYERS], room: 0.0, hangs: false, dug: 0.0 };
 
 impl Film {
     /// A nozzle that is not anywhere yet. `cell`: size of the cells, mm.
@@ -245,6 +267,7 @@ impl Film {
             cells: vec![DRY; n * n],
             flows: vec![Flows::default(); n * n],
             eta: vec![[1e3; LAYERS]; n * n],
+            rates: vec![[100.0; LAYERS]; n * n],
             rubs: vec![[0.0; LAYERS]; n * n],
             shares: vec![[[1.0 / LAYERS as f32; 2]; LAYERS]; n * n],
             old: vec![[0.0; LAYERS]; n * n],
@@ -285,7 +308,7 @@ impl Film {
     pub fn end(&mut self, left: &mut dyn FnMut(Left)) {
         for i in 0..self.cells.len() {
             self.leave(i, left);
-            self.cells[i].thick = 0.0;
+            (self.cells[i].thick, self.cells[i].dug) = (0.0, 0.0);
         }
     }
 
@@ -293,8 +316,7 @@ impl Film {
         let c = self.cells[i];
         if c.thick > 0.0 {
             self.went += f64::from(c.thick * self.cell * self.cell);
-            let hangs = !c.ground.top.is_finite() || c.room <= 0.0;
-            left(Left { cell: self.global(i), thick: c.thick, room: c.room, hangs, temps: c.temps });
+            left(Left { cell: self.global(i), ground: c.ground.top, thick: c.thick, room: c.room, hangs: c.hangs, dug: c.dug, temps: c.temps });
         }
     }
 
@@ -326,43 +348,54 @@ impl Film {
     /// One step of the nozzle, no longer than about a cell.
     pub fn step(&mut self, push: &Push, curve: &Curve, ground: &dyn Fn([i32; 2]) -> Ground, left: &mut dyn FnMut(Left)) -> Feels {
         self.follow(self.cell_of(push.to), ground, left);
-        self.came += f64::from(push.volume);
-        self.shape(push);
+        let stuck = if self.shape(push) { 0.0 } else { push.volume };
+        self.came += f64::from(push.volume - stuck);
         // The viscosity depends on the flow and the flow on the viscosity: that of the step before is nearly the same.
-        let force = self.thin(push, curve);
+        self.thin(push, curve);
         self.press(push);
+        let force = self.shear(push);
         let warms = self.carry(push, curve);
         let (mut sum, mut weight) = (0.0, 0.0);
         for f in &self.flows {
             sum += f.pressure * f.source;
             weight += f.source;
         }
-        Feels { pressure: if weight > 0.0 { sum / weight } else { 0.0 }, force, warms }
+        Feels { pressure: if weight > 0.0 { sum / weight } else { 0.0 }, force, warms, stuck }
     }
 
-    /// What is below the nozzle now, and where the melt comes out.
-    fn shape(&mut self, push: &Push) {
-        let (face, dx) = (self.face, self.cell);
+    /// What is below the nozzle now, and where the melt comes out. False if it cannot.
+    fn shape(&mut self, push: &Push) -> bool {
+        let (face, dx, n) = (self.face, self.cell, self.n);
         let mut sum = 0.0;
         for i in 0..self.cells.len() {
             let m = self.middle(self.global(i));
             let r = (m[0] - push.to[0]).hypot(m[1] - push.to[1]);
             let c = &mut self.cells[i];
-            let gap = push.height - c.ground.top;
+            let room = push.height - c.ground.top;
+            let least = MELTS * 2.0 * face.bore;
+            let up = CONE * (r - face.flat).max(0.0);
+            let mut gap = room + up;
+            if gap < least && gap > -BLOCKS && !([i % n, i / n].iter().any(|k| *k == 0 || k + 1 == n)) {
+                let dug = least - gap;
+                let share = dug / (dug + c.thick);
+                c.temps = c.temps.map(|t| t + (c.ground.temp - t) * share);
+                (c.thick, c.dug, c.ground.top) = (c.thick + dug, c.dug + dug, c.ground.top - dug);
+                self.came += f64::from(dug * dx * dx);
+                gap = least;
+            }
             let f = &mut self.flows[i];
-            let below = r < face.flat;
+            let edge = [i % n, i / n].iter().any(|k| *k == 0 || k + 1 == n);
             f.kind = match gap {
-                g if !below || g > push.deep => Kind::Free,
-                g if g < SHUT * 2.0 * face.bore => Kind::Shut,
+                _ if edge || room > push.deep => Kind::Free,
+                g if g < 0.99 * least => Kind::Shut,
                 _ => Kind::Film,
             };
             f.gap = gap;
-            if below {
-                c.room = if gap > push.deep { 0.0 } else { gap.max(0.0) };
-            }
-            // Part of the cell that is below the bore, and how fast the melt comes out there.
+            (c.room, c.hangs) = ((push.height - c.ground.top).clamp(0.0, push.deep), room > push.deep);
+            // Part of the cell that is below the bore, and how fast the melt comes out there: where there is room, as what a gap lets
+            // through grows with its cube.
             let covers = ((face.bore - r) / dx + 0.5).clamp(0.0, 1.0);
-            f.source = if covers > 0.0 && f.kind != Kind::Shut { covers * ring(push.rings, r / face.bore)[1] } else { 0.0 };
+            f.source = if covers > 0.0 && f.kind != Kind::Shut { covers * ring(push.rings, r / face.bore)[1] * (gap.min(push.deep) / push.deep).powi(3) } else { 0.0 };
             sum += f.source;
             if f.kind != Kind::Film {
                 f.pressure = 0.0;
@@ -372,51 +405,72 @@ impl Film {
         for f in &mut self.flows {
             f.source *= if sum > 0.0 { flow / sum } else { 0.0 };
         }
+        sum > 0.0
     }
 
-    /// Slope of the pressure in the middle of a cell, Pa/mm.
+    /// Slope of the pressure within a cell, Pa/mm: the one that drives what goes through its sides. Next to a narrow place most of the
+    /// pressure falls there and not here.
     fn slope(&self, i: usize) -> [f32; 2] {
-        let p = |j: usize| self.flows[j].pressure;
-        [(p(i + 1) - p(i - 1)) / (2.0 * self.cell), (p(i + self.n) - p(i - self.n)) / (2.0 * self.cell)]
+        let f = &self.flows[i];
+        let to = |j: usize| {
+            let near = &self.flows[j];
+            let part = match near.kind {
+                Kind::Film if f.slides > 0.0 => 2.0 * near.slides / (f.slides + near.slides),
+                Kind::Film | Kind::Free => 1.0,
+                Kind::Shut => 0.0,
+            };
+            part * (near.pressure - f.pressure) / self.cell
+        };
+        [0.5 * (to(i + 1) - to(i - 1)), 0.5 * (to(i + self.n) - to(i - self.n))]
     }
 
-    /// Works out the viscosities from the last flow, and from them how easily the melt moves. Gives the force on the part, N.
-    fn thin(&mut self, push: &Push, curve: &Curve) -> [f32; 3] {
-        let mut force = [0.0f32; 3];
-        let area = self.cell * self.cell * 1e-6;
+    /// Works out the viscosities from the shear rates of the last step, and from them how easily the melt moves.
+    fn thin(&mut self, push: &Push, curve: &Curve) {
+        let hot = push.rings.first().map_or(self.face.metal_c, |r| r[0]);
         for i in 0..self.flows.len() {
             if self.flows[i].kind != Kind::Film {
                 continue;
             }
-            let c = &self.cells[i];
             // No melt here and none that could come.
-            if c.thick <= 0.0 && self.flows[i].source <= 0.0 && self.dry(i) {
+            if self.cells[i].thick <= 0.0 && self.flows[i].source <= 0.0 && self.dry(i) {
                 (self.flows[i].slides, self.flows[i].dragged) = (0.0, 0.0);
                 continue;
             }
-            let hot = push.rings.first().map_or(c.ground.temp, |r| r[0]);
             // Where there is no melt yet, what comes next is as warm as the nozzle's.
-            let temps = if c.thick > 0.0 { c.temps } else { [hot; LAYERS] };
+            let temps = if self.cells[i].thick > 0.0 { self.cells[i].temps } else { [hot; LAYERS] };
+            self.eta[i] = std::array::from_fn(|k| curve.at(temps[k], self.rates[i][k]).min(SLIPS / self.rates[i][k].max(SLOWEST)));
             let h = self.flows[i].gap + self.mouth(i, push.to);
             let d = h / LAYERS as f32;
-            let f = sums(&self.eta[i], d);
-            let slope = self.slope(i);
-            let share = if self.flows[i].pressure > 0.0 { 1.0 } else { self.flows[i].fills };
-            let stress = |z: f32| [0, 1].map(|k| push.speed[k] / f[0] + slope[k] * (z - f[1] / f[0]));
-            for k in 0..LAYERS {
-                let t = stress((k as f32 + 0.5) * d);
-                let rate = t[0].hypot(t[1]) / self.eta[i][k];
-                self.eta[i][k] = curve.at(temps[k], rate);
-                self.rubs[i][k] = (t[0] * t[0] + t[1] * t[1]) * share / self.eta[i][k];
-            }
-            let foot = stress(0.0);
-            force[0] += foot[0] * share * area;
-            force[1] += foot[1] * share * area;
-            force[2] += self.flows[i].pressure * area;
             let f = sums(&self.eta[i], d);
             self.flows[i].slides = f[2] - f[1] * f[1] / f[0];
             self.flows[i].dragged = h - f[1] / f[0];
             self.shares[i] = shares(&self.eta[i], d, f);
+        }
+    }
+
+    /// The shear in every layer and the heat it makes, from the flow just found. Gives the force on the part, N.
+    fn shear(&mut self, push: &Push) -> [f32; 3] {
+        let mut force = [0.0f32; 3];
+        let area = self.cell * self.cell * 1e-6;
+        for i in 0..self.flows.len() {
+            if self.flows[i].kind != Kind::Film || self.flows[i].slides <= 0.0 {
+                continue;
+            }
+            let d = (self.flows[i].gap + self.mouth(i, push.to)) / LAYERS as f32;
+            let f = sums(&self.eta[i], d);
+            let slope = self.slope(i);
+            let share = self.flows[i].fills;
+            let stress = |z: f32| [0, 1].map(|k| share * push.speed[k] / f[0] + slope[k] * (z - f[1] / f[0]));
+            for k in 0..LAYERS {
+                let t = stress((k as f32 + 0.5) * d);
+                let t = t[0].hypot(t[1]);
+                self.rates[i][k] = t / self.eta[i][k];
+                self.rubs[i][k] = t.min(SLIPS) * self.rates[i][k];
+            }
+            let foot = stress(0.0);
+            force[0] += foot[0] * area;
+            force[1] += foot[1] * area;
+            force[2] += self.flows[i].pressure * area;
         }
         force
     }
@@ -424,7 +478,7 @@ impl Film {
     /// Nothing is wet within two cells.
     fn dry(&self, i: usize) -> bool {
         let n = self.n;
-        [i - 1, i + 1, i - n, i + n, i - 2, i + 2, i - 2 * n, i + 2 * n].iter().all(|j| self.cells[*j].thick <= 0.0)
+        [1, n, 2, 2 * n].iter().all(|d| [i.checked_sub(*d), Some(i + d)].iter().flatten().all(|j| self.cells.get(*j).is_none_or(|c| c.thick <= 0.0)))
     }
 
     /// How much further up than the face the melt above the bore acts like one, mm.
@@ -497,9 +551,9 @@ impl Film {
                 let f = &mut self.flows[w.i];
                 let before = f.pressure;
                 if full > 0.0 {
-                    let new = full / w.lets;
+                    let new = (full / w.lets).min(YIELDS);
                     wrong = wrong.max((new - before).abs() * w.lets);
-                    (f.pressure, f.fills) = ((before + OVER * (new - before)).max(0.0), 1.0);
+                    (f.pressure, f.fills) = ((before + OVER * (new - before)).clamp(0.0, YIELDS), 1.0);
                 } else {
                     // Without pressure the face only takes along what is more than the gap holds: the rest stays on the part.
                     let fills = if w.drags > 0.0 { ((comes - w.holds) / w.drags).max(0.0) } else { 0.0 };
@@ -543,9 +597,11 @@ impl Film {
         let mut work = std::mem::take(&mut self.work);
         work.clear();
         let mut heat = 0.0;
-        for i in n..self.cells.len() - n {
+        let last = self.cells.len() - 1;
+        for i in 0..self.cells.len() {
+            let from = |by: usize, axis: usize| i.checked_sub(by).map_or(([0.0; LAYERS], i), |j| (sides[j][axis], j));
             let into: [([f32; LAYERS], usize); 4] =
-                [(sides[i - 1][0], i - 1), (sides[i][0].map(|v| -v), i + 1), (sides[i - n][1], i - n), (sides[i][1].map(|v| -v), i + n)];
+                [from(1, 0), (sides[i][0].map(|v| -v), (i + 1).min(last)), from(n, 1), (sides[i][1].map(|v| -v), (i + n).min(last))];
             let comes = self.flows[i].source * push.dt;
             let layer = |k: usize| into.iter().map(|(v, _)| v[k]).sum::<f32>();
             let more = (0..LAYERS).map(layer).sum::<f32>() + comes;

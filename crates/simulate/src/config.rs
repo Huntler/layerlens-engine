@@ -30,8 +30,10 @@ pub enum Kinematics {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Method {
-    /// Move by move, in print order: every line reacts to what lies there already.
+    /// Move by move, in print order, with the melt as a fluid: the flow in the hot end and below the nozzle is solved.
     #[default]
+    Fluid,
+    /// Move by move, in print order, with lines instead of a fluid: every line reacts to what lies there already, by rules.
     Process,
     /// The effects one after the other, each over the whole print.
     Fast,
@@ -305,6 +307,24 @@ impl Default for AirFlow {
     }
 }
 
+/// The nozzle as the melt sees it, and how finely the flow is solved. Only [`Method::Fluid`] uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fluid {
+    /// Diameter of the flat face around the bore, in bore diameters.
+    pub face: f32,
+    /// Length of the zone in which the filament melts, in mm; `None` takes the volume of the hot end in the file.
+    pub melt_zone_mm: Option<f32>,
+    /// Cells of the flow below the nozzle across the bore.
+    pub cells: u32,
+}
+
+impl Default for Fluid {
+    fn default() -> Self {
+        Self { face: 2.5, melt_zone_mm: None, cells: 8 }
+    }
+}
+
 /// Everything a run needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -323,6 +343,8 @@ pub struct SimConfig {
     pub walls: Walls,
     /// The air around what hangs free.
     pub air: AirFlow,
+    /// The melt in and below the nozzle.
+    pub fluid: Fluid,
     /// Per-material overrides, by filament name ("PLA"); a name the materials do not know is allowed.
     pub materials: BTreeMap<String, MaterialOverride>,
     /// The effects and their strengths.
@@ -339,6 +361,7 @@ impl Default for SimConfig {
             printer: Printer::default(),
             walls: Walls::default(),
             air: AirFlow::default(),
+            fluid: Fluid::default(),
             materials: BTreeMap::new(),
             effects: Effects::default(),
         }
@@ -686,6 +709,9 @@ impl SimConfig {
             "air.chamber_fan_m_s" => Some(self.air.chamber_fan_m_s),
             "air.holds_from" => Some(self.air.holds_from),
             "air.link_mm" => Some(self.air.link_mm),
+            "fluid.face" => Some(self.fluid.face),
+            "fluid.melt_zone_mm" => self.fluid.melt_zone_mm,
+            "fluid.cells" => Some(self.fluid.cells as f32),
             "effects.warping" => Some(self.effects.warping),
             "effects.gloss" => Some(self.effects.gloss),
             _ => None,
@@ -750,6 +776,9 @@ impl SimConfig {
             "air.chamber_fan_m_s" => self.air.chamber_fan_m_s = v,
             "air.holds_from" => self.air.holds_from = v,
             "air.link_mm" => self.air.link_mm = v,
+            "fluid.face" => self.fluid.face = v,
+            "fluid.melt_zone_mm" => self.fluid.melt_zone_mm = Some(v),
+            "fluid.cells" => self.fluid.cells = v as u32,
             "effects.warping" => self.effects.warping = v,
             "effects.gloss" => self.effects.gloss = v,
             _ => return false,

@@ -420,6 +420,33 @@ pub const PARAMETERS: &[Parameter] = &[
         help: "Length of the pieces in which a filament in the air is followed; short ones bend finer but take longer.",
     },
     Parameter {
+        path: "fluid.face",
+        label: "Nozzle face",
+        unit: "×",
+        min: 1.2,
+        max: 6.0,
+        default: 2.5,
+        help: "Diameter of the flat face around the hole of the nozzle, in hole diameters; a wide face presses lines flat further to the side.",
+    },
+    Parameter {
+        path: "fluid.melt_zone_mm",
+        label: "Melt zone",
+        unit: "mm",
+        min: 5.0,
+        max: 80.0,
+        default: 25.0,
+        help: "Length of the hot end in which the filament melts; null takes it from the volume in the file. A short one lets fast melt out cold.",
+    },
+    Parameter {
+        path: "fluid.cells",
+        label: "Flow cells",
+        unit: "",
+        min: 4.0,
+        max: 24.0,
+        default: 8.0,
+        help: "Cells across the hole of the nozzle in which the flow of the melt is solved; twice as many take about eight times as long.",
+    },
+    Parameter {
         path: "effects.ghosting",
         label: "Ghosting",
         unit: "",
@@ -543,8 +570,8 @@ pub const CHOICES: &[Choice] = &[
     Choice {
         path: "method",
         label: "Method",
-        options: &["process", "fast"],
-        help: "Process follows the printer move by move, and each line reacts to what was really printed before it. Fast adds the effects to the finished print.",
+        options: &["fluid", "process", "fast"],
+        help: "Fluid follows the printer move by move and solves how the melt flows in the nozzle and below it. Process does the same with lines and rules instead of a fluid, which is much faster. Fast adds the effects to the finished print.",
     },
     Choice {
         path: "enabled",
@@ -663,11 +690,12 @@ pub const MATERIAL_FIELDS: &[Parameter] = &[
 
 /// The paths of the JSON objects that hold other parameters: the top level, the printer, its axes, its input shaper,
 /// the walls, the effects and the materials. Anything else is a number or a switch.
-pub(crate) const OBJECTS: &[&str] = &["", "printer", "printer.x", "printer.y", "printer.input_shaper", "walls", "air", "effects", "materials"];
+pub(crate) const OBJECTS: &[&str] =
+    &["", "printer", "printer.x", "printer.y", "printer.input_shaper", "walls", "air", "fluid", "effects", "materials"];
 
 /// Whether the field must hold a whole number.
 pub(crate) fn is_integer(p: &Parameter) -> bool {
-    p.path == "version" || p.path == "seed"
+    ["version", "seed", "fluid.cells"].contains(&p.path)
 }
 
 /// The path of the object that holds `path`, `""` at the top level.

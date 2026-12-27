@@ -16,9 +16,6 @@
 //! the cone (they need an extensional viscosity that is not known for filaments). The lubrication form is rough in a cone as
 //! steep as a nozzle's.
 
-// Not used yet: the hot end of `nozzle` is still to be connected to it.
-#![allow(dead_code)]
-
 use std::f64::consts::PI;
 
 use crate::materials::MaterialProps;

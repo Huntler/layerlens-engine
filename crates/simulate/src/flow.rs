@@ -167,7 +167,7 @@ mod tests {
     use crate::materials::PLA;
     use crate::plan::{plan, tests::log};
 
-    const HOTEND: Hotend = Hotend { bore: 0.4, melts: 60.0, volume: 80.0, tube: 0.0 };
+    const HOTEND: Hotend = Hotend { bore: 0.4, melts: 60.0, volume: 80.0, tube: 0.0, solved: None };
     const AIR: Air = Air { bed_c: 60.0, air_c: 25.0, nozzle_c: None };
 
     #[test]

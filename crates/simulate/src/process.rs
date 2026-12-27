@@ -9,7 +9,9 @@
 //! - **Heat.** Every spot remembers when it was last covered, and heat runs through the whole part ([`thermal`](crate::thermal)).
 //! - **Gravity.** At the end of each layer, what hangs sags or falls, and the next layer is laid on the result.
 //!
-//! This is a model of lines, not of the fluid inside them: each piece of line has one cross-section.
+//! With [`Method::Fluid`] the melt is a fluid: its flow in the hot end and below the nozzle is solved ([`fluid`]), and what is said above
+//! about the deposit comes out of that. [`Method::Process`] is the older model of lines: each piece of line has one cross-section,
+//! and rules share out what does not fit.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 use layerlens_beads::{Bead, BeadPrint, FALLEN, FIRST, Note, NoteKind, SEAM, STRING, join, nominal};
 use layerlens_toolpath::{Cancel, Feature, Motion, Progress, Segment, Toolpaths, move_flags};
 
-use crate::config::SimConfig;
+use crate::config::{Method, SimConfig};
 use crate::flow::{FILAMENT, Flow};
 use crate::heat::{Air, cooling_s};
 use crate::lay::{Funnel, Laid, SCAR, SCAR_END, SCAR_MM, SCAR_START};
@@ -34,6 +36,10 @@ use crate::thermal::{Around, Seam, Thermal};
 use crate::trouble::{self, Curl, Trouble};
 use crate::watch::Watch;
 use crate::{Error, collapse, rng, strings, surface};
+
+mod fluid;
+mod land;
+mod trail;
 
 /// The print is followed in steps of this length, mm.
 const STEP: f32 = 0.25;
@@ -533,6 +539,8 @@ struct State<'a> {
     /// How far the lines beside it draw this one to the left: what it tends to, and is, mm.
     pull: Option<(f32, f32)>,
     last: usize,
+    /// The melt below the nozzle, if it is followed as a fluid.
+    flowing: Option<fluid::Flowing>,
     /// The cooling of a strand, for the last state and filament seen.
     strand: Option<((u32, u8), f32)>,
 }
@@ -769,6 +777,7 @@ impl<'a> State<'a> {
             idle: 0.0,
             pull: None,
             last: 0,
+            flowing: (job.cfg.method == Method::Fluid).then(|| fluid::Flowing::new(job.hotend.bore, job.cfg.fluid.face, job.cfg.fluid.cells)),
             strand: None,
             job,
         }
@@ -1021,6 +1030,9 @@ impl<'a> State<'a> {
     /// Lays one line: move `m`, which makes `segment`, `plain` in the plain print. `at`: its layer, and how free its
     /// end is.
     fn line(&mut self, m: usize, segment: &Segment, plain: &Bead, at: (usize, f32), plan: &Plan, watch: &mut Watch) {
+        if self.flowing.is_some() {
+            return self.flow_line(m, segment, plain, at, plan, watch);
+        }
         let job = self.job;
         let (mv, p, cfg) = (&job.motion.moves[m], &job.plan[m], job.cfg);
         let d = [segment.b[0] - segment.a[0], segment.b[1] - segment.a[1]];
@@ -1241,7 +1253,10 @@ impl<'a> State<'a> {
         let key = (job.motion.moves[m].state, state.map_or(0, |s| s.tool));
         let temps = [nozzle_c, self.job.air.air_c];
         let mut channel = |mean: f32| self.channels.get(&job.hotend, key, material, temps, [self.tip.usual, mean]);
-        let (now, usual) = (channel(self.tip.stay.mean()), channel(self.tip.usual));
+        let (mut now, mut usual) = (channel(self.tip.stay.mean()), channel(self.tip.usual));
+        if let Some(flowing) = &mut self.flowing {
+            [now, usual] = flowing.sets(key, material, nozzle_c, [now, usual], [w, h]);
+        }
         let error = job.cfg.printer.pressure_advance_error_s * material.pressure_lag;
         self.tip.full = now.gives * now.pressure + self.tip.usual * error;
         (self.tip.thins, self.tip.gives) = (now.thins, now.gives);
@@ -1299,6 +1314,7 @@ impl<'a> State<'a> {
 
     /// The path in progress has ended and cools: it shrinks, and what nothing holds falls.
     fn settle(&mut self, layer: usize, watch: &mut Watch) {
+        self.lift();
         let (from, start) = (self.path, Instant::now());
         if from == self.beads.len() {
             return;
@@ -1358,6 +1374,7 @@ impl<'a> State<'a> {
             for id in from..self.beads.len() {
                 self.map.put(id as u32, &self.beads);
             }
+            self.resurface(before, from);
         }
     }
 
@@ -1445,6 +1462,7 @@ impl<'a> State<'a> {
         if let Some(fall) = &mut self.fall {
             fall.clear(&|x, y| own([x, y, 0.1]));
         }
+        self.reshape(body);
     }
 
     /// How the part and its supports hold on to each other in this layer: where a line of the one touches the other below it, and

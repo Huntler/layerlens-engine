@@ -1,0 +1,66 @@
+//! The part as the nozzle finds it: a map of the height of its top in the fine cells of the melt film, and of when it was laid. It
+//! is kept in tiles, so that only what is printed on takes room.
+//!
+//! A column counts as full up to its top. Melt that fills a cell raises it by its own volume, so nothing is lost over many layers.
+
+use std::collections::HashMap;
+
+/// Cells along a side of a tile.
+const SIDE: i32 = 64;
+
+struct Tile {
+    top: Vec<f32>,
+    time: Vec<f32>,
+}
+
+/// The map.
+#[derive(Default)]
+pub(super) struct Land {
+    tiles: HashMap<[i32; 2], Tile>,
+}
+
+impl Land {
+    fn place(cell: [i32; 2]) -> ([i32; 2], usize) {
+        let [x, y] = cell.map(|c| c.rem_euclid(SIDE));
+        (cell.map(|c| c.div_euclid(SIDE)), (y * SIDE + x) as usize)
+    }
+
+    /// Top of the plastic in a cell, mm, and when it was laid, s: below everything where there is none.
+    pub fn at(&self, cell: [i32; 2]) -> (f32, f32) {
+        let (tile, i) = Self::place(cell);
+        self.tiles.get(&tile).map_or((f32::NEG_INFINITY, f32::NEG_INFINITY), |t| (t.top[i], t.time[i]))
+    }
+
+    pub fn set(&mut self, cell: [i32; 2], top: f32, time: f32) {
+        let (tile, i) = Self::place(cell);
+        let count = (SIDE * SIDE) as usize;
+        let t = self.tiles.entry(tile).or_insert_with(|| Tile { top: vec![f32::NEG_INFINITY; count], time: vec![f32::NEG_INFINITY; count] });
+        (t.top[i], t.time[i]) = (top, time);
+    }
+
+    /// Changes the top of every cell that has one: `each` gets its middle, given cells of `size` mm, and what is there.
+    pub fn change(&mut self, size: f32, each: &dyn Fn([f32; 2], f32) -> f32) {
+        for (at, t) in &mut self.tiles {
+            for (i, top) in t.top.iter_mut().enumerate().filter(|(_, top)| top.is_finite()) {
+                let (x, y) = (i as i32 % SIDE, i as i32 / SIDE);
+                *top = each([at[0] * SIDE + x, at[1] * SIDE + y].map(|c| (c as f32 + 0.5) * size), *top);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_keeps_its_height_on_both_sides_of_zero() {
+        let mut land = Land::default();
+        for (k, cell) in [[0, 0], [-1, -1], [-64, 63], [64, -65]].into_iter().enumerate() {
+            assert_eq!(land.at(cell).0, f32::NEG_INFINITY);
+            land.set(cell, k as f32, 1.0);
+        }
+        assert_eq!([[0, 0], [-1, -1], [-64, 63], [64, -65]].map(|c| land.at(c).0), [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(land.at([1, 0]).0, f32::NEG_INFINITY);
+    }
+}
