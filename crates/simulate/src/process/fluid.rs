@@ -258,6 +258,7 @@ impl State<'_> {
         }
         let from = if m > 0 { job.motion.moves[m - 1].to } else { job.motion.start };
         let along = |q: [f32; 2]| ((q[0] - from[0]) * p.dir[0] + (q[1] - from[1]) * p.dir[1]).clamp(0.0, p.len);
+        let per_mm = if p.len > 0.0 { mv.e.max(0.0) / p.len * super::FILAMENT } else { 0.0 };
         let way = Way {
             segment,
             p,
@@ -265,8 +266,9 @@ impl State<'_> {
             dir,
             long,
             ends: if p.len > 0.0 { [along(segment.a), along(segment.b)] } else { [0.0; 2] },
-            per_mm: if p.len > 0.0 { mv.e.max(0.0) / p.len * super::FILAMENT } else { 0.0 },
-            area: (w - ROUND * h).max(0.1 * w) * h,
+            per_mm,
+            // What the feeder brings counts, not how wide the slicer calls the line.
+            area: if per_mm > 0.0 { per_mm } else { (w - ROUND * h).max(0.1 * w) * h },
             top: segment.z_top + self.steps[at.0].error,
             m,
         };

@@ -592,3 +592,40 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod measured {
+    use super::*;
+    use crate::materials::{ABS, PLA};
+
+    /// The melt zone of an E3D V6, which the measurements were made with, mm. ABS: Colón et al., Additive Manufacturing 2023, 73, 103700;
+    /// PLA: read off a figure. ABS comes out a third too low: the melt is also stretched where the bore begins, which is left out.
+    const V6: f32 = 20.0;
+
+    #[test]
+    fn pressures_and_exit_temperatures_are_near_the_measured_ones() {
+        let shape = |bore: f32| Shape { channel_mm: 2.0, long_mm: V6, cone_mm: 2.0, bore_mm: bore, land_mm: 1.5 * bore };
+        let mut off = Vec::new();
+        for (name, material, set, rows) in [
+            ("ABS", &ABS, 200.0, &[[0.9f32, 2.6], [2.5, 4.93], [4.1, 6.0], [7.0, 9.08], [10.0, 10.94]][..]),
+            ("ABS", &ABS, 225.0, &[[0.9, 1.35], [5.0, 3.75], [10.0, 6.15]]),
+            ("ABS", &ABS, 250.0, &[[0.9, 1.15], [2.5, 1.62], [7.0, 2.78], [10.0, 3.62]]),
+            ("PLA", &PLA, 205.0, &[[1.0, 1.2], [2.0, 1.4], [2.9, 1.9], [4.2, 2.6], [6.6, 3.75]]),
+        ] {
+            for [flow, mpa] in rows {
+                let m = melt(material, &shape(0.4), set, 25.0, *flow);
+                println!("{name} {set} °C {flow:4.1} mm³/s: {:.2} MPa ({mpa}), leaves with {:.0} °C, cold {}", m.pressure * 1e-6, m.exit_c, m.cold);
+                off.push((m.pressure * 1e-6 / mpa).ln());
+                assert!(off.last().is_some_and(|o| o.abs() < 2f32.ln()), "{name} {set} °C {flow} mm³/s: {}", m.pressure);
+                // Measured from outside: 222 to 226 °C at 225, 244 to 249 at 250, up to 10 mm³/s.
+                assert!(m.exit_c > set - 14.0 && m.exit_c < set + 5.0, "{}", m.exit_c);
+            }
+        }
+        let mean = off.iter().sum::<f32>() / off.len() as f32;
+        println!(
+            "mean factor {:.2}, spread {:.2}",
+            mean.exp(),
+            (off.iter().map(|o| (o - mean).powi(2)).sum::<f32>() / off.len() as f32).sqrt().exp()
+        );
+    }
+}

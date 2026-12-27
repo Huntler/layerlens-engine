@@ -24,8 +24,6 @@ use crate::materials::MaterialProps;
 
 /// Layers of the film, from the part up to the nozzle.
 pub(crate) const LAYERS: usize = 6;
-/// Cells across the bore of the nozzle: 0.05 mm for one of 0.4 mm.
-pub(crate) const ACROSS: f32 = 8.0;
 /// The window reaches so many cells past the nozzle's face.
 const RIM: f32 = 5.0;
 /// The nozzle outside its flat face goes up by this much per mm (a cone of 90°, typical): surplus melt lies against it.
@@ -248,8 +246,6 @@ pub(crate) struct Film {
     /// Melt that has come out and has been left behind so far, mm³.
     pub came: f64,
     pub went: f64,
-    /// Rounds of the solver so far.
-    pub rounds: u64,
 }
 
 const DRY: Cell =
@@ -277,7 +273,6 @@ impl Film {
             sides: Vec::new(),
             came: 0.0,
             went: 0.0,
-            rounds: 0,
         }
     }
 
@@ -568,7 +563,6 @@ impl Film {
                     (f.pressure, f.fills) = (0.0, fills);
                 }
             }
-            self.rounds += 1;
             if wrong < exact && round > 1 {
                 break;
             }
@@ -753,7 +747,6 @@ fn shares(eta: &[f32; LAYERS], d: f32, f: [f32; 3]) -> [[f32; 2]; LAYERS] {
 mod tests {
     use super::*;
     use crate::materials::PLA;
-    use crate::polymer::Polymer;
 
     /// A melt that does not thin, of so many Pa·s at every temperature.
     fn plain(eta: f32) -> Curve {
@@ -761,14 +754,13 @@ mod tests {
         Curve { rest: vec![eta.log2() - 60.0; 421], tau: 2f32.powi(60), thins: 1.0, ..Curve::new(&PLA) }
     }
 
-    /// The cross-section a straight line of 8 bores leaves behind: width, height, force down, pressure, melt lost, rounds per step.
+    /// The cross-section a straight line of 8 bores leaves behind: width, height, force down, pressure, melt lost, temperatures.
     struct Line {
         wide: f32,
         high: f32,
         force: f32,
         pressure: f32,
         lost: f64,
-        rounds: f64,
         temps: [f32; LAYERS],
     }
 
@@ -778,7 +770,7 @@ mod tests {
         let ground = |_: [i32; 2]| Ground { top: 0.0, temp: temps[1] };
         let step = film.cell;
         let long = 16.0 * face.bore;
-        let (mut left, mut feels) = (Vec::new(), Feels::default());
+        let mut left = Vec::new();
         film.start([0.0; 2], &ground);
         let count = (long / step) as usize;
         let (mut force, mut pressure, mut counted) = (0.0, 0.0, 0.0);
@@ -792,14 +784,13 @@ mod tests {
                 rings: &[[temps[0], 1.6], [temps[0], 1.2], [temps[0], 0.8], [temps[0], 0.4]],
                 deep: 10.0,
             };
-            feels = film.step(&push, curve, &ground, &mut |l| left.push(l));
+            let feels = film.step(&push, curve, &ground, &mut |l| left.push(l));
             if k > count / 2 {
                 force += feels.force[2];
                 pressure += feels.pressure;
                 counted += 1.0;
             }
         }
-        _ = feels;
         film.end(&mut |l| left.push(l));
         // The cells of a stretch in the middle, row by row.
         let mid = (0.55 * long / step) as i32;
@@ -820,7 +811,6 @@ mod tests {
             force: force / counted,
             pressure: pressure / counted,
             lost: film.came - film.went,
-            rounds: film.rounds as f64 / count as f64 / 2.0,
             temps: warm.map(|w| w / sum),
         }
     }
@@ -838,43 +828,48 @@ mod tests {
         for (gap, cases) in COMMINAL {
             for [ratio, wide, high, force] in cases {
                 let flow = std::f32::consts::PI * 0.25 * 20.0 / ratio;
-                for across in [8.0, 16.0] {
-                    let got = line(&plain(1000.0), face, across, [gap, 20.0, flow], [200.0; 2]);
-                    println!(
-                        "gap {gap} ratio {ratio} cells {across}: width {:.2} ({wide}), height {:.3} ({high}), force {:.2} ({force}), {:.2} MPa, lost {:.1e}, {:.0} rounds",
-                        got.wide,
-                        got.high,
-                        got.force / 0.084,
-                        got.pressure * 1e-6,
-                        got.lost,
-                        got.rounds
-                    );
-                }
+                let got = line(&plain(1000.0), face, 8.0, [gap, 20.0, flow], [200.0; 2]);
+                let what = format!(
+                    "gap {gap} ratio {ratio}: width {:.2} ({wide}), height {:.3} ({high}), force {:.2} ({force})",
+                    got.wide,
+                    got.high,
+                    got.force / 0.084
+                );
+                println!("{what}");
+                assert!((got.wide / wide - 1.0).abs() < 0.15 && (got.high / high - 1.0).abs() < 0.15, "{what}");
+                assert!(got.lost.abs() < 1e-4, "{what}: lost {}", got.lost);
+                // A thin film knows nothing of the pressure it takes to turn the melt around the edge of the bore: that is most of it in a high
+                // gap.
+                let least = if gap < 0.5 { 2.0 } else { 4.0 };
+                assert!(got.force / 0.084 / force < 2.0 && got.force / 0.084 / force > 1.0 / least, "{what}");
             }
         }
     }
 
     #[test]
-    fn a_line_of_pla() {
+    fn finer_cells_change_little_and_no_melt_is_lost() {
         let curve = Curve::new(&PLA);
         let face = Face { bore: 0.2, flat: 0.5, metal_c: 215.0 };
-        for (speed, below) in [(20.0, 30.0), (100.0, 30.0), (100.0, 90.0), (300.0, 30.0)] {
-            for across in [8.0, 16.0] {
-                let now = std::time::Instant::now();
-                let got = line(&curve, face, across, [0.2, speed, 0.082 * speed], [210.0, below]);
-                println!(
-                    "{speed} mm/s on {below} °C, cells {across}: width {:.3}, height {:.3}, {:.2} N, {:.2} MPa, lost {:.1e}, {:.0} rounds, {:.0?} per mm, {:.0?}",
-                    got.wide,
-                    got.high,
-                    got.force,
-                    got.pressure * 1e-6,
-                    got.lost,
-                    got.rounds,
-                    now.elapsed().div_f32(3.2),
-                    got.temps
-                );
+        for (speed, below) in [(20.0, 30.0), (100.0, 30.0), (300.0, 90.0)] {
+            // As much as fills a line of 0.45 by 0.2 mm.
+            let [coarse, fine] = [8.0, 16.0].map(|across| line(&curve, face, across, [0.2, speed, 0.082 * speed], [210.0, below]));
+            for got in [&coarse, &fine] {
+                println!("{speed} mm/s on {below} °C: {:.3} by {:.3} mm, {:.2} MPa, {:.0?}", got.wide, got.high, got.pressure * 1e-6, got.temps);
+                assert!((got.wide - 0.45).abs() < 0.02 && (got.high - 0.2).abs() < 0.004 && got.lost.abs() < 1e-5);
+                // Cold below, warm above, and nowhere warmer than friction could make it.
+                assert!(got.temps[0] < got.temps[LAYERS - 1] && got.temps.iter().all(|t| *t < 230.0));
             }
+            assert!((coarse.wide / fine.wide - 1.0).abs() < 0.05);
         }
-        _ = Polymer { ..PLA.polymer };
+    }
+
+    #[test]
+    fn more_melt_and_a_lower_nozzle_press_harder() {
+        let curve = Curve::new(&PLA);
+        let face = Face { bore: 0.2, flat: 0.5, metal_c: 215.0 };
+        let run = |gap: f32, area: f32| line(&curve, face, 8.0, [gap, 100.0, area * 100.0], [210.0, 60.0]);
+        let (usual, more, low) = (run(0.2, 0.082), run(0.2, 0.123), run(0.12, 0.082));
+        assert!(more.pressure > 1.2 * usual.pressure && low.pressure > 2.0 * usual.pressure);
+        assert!(more.wide > 1.3 * usual.wide && low.wide > 1.4 * usual.wide && low.high < 0.13);
     }
 }

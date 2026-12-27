@@ -1685,7 +1685,7 @@ mod tests {
             warping: 0.0,
             gloss: 0.0,
         };
-        SimConfig { effects, ..Default::default() }
+        SimConfig { effects, method: Method::Process, ..Default::default() }
     }
 
     fn runs(paths: &Toolpaths, cfg: &SimConfig) -> BeadPrint {
@@ -1824,7 +1824,7 @@ mod tests {
 
     /// How uneven the end of the leaf is from layer to layer, mm.
     fn uneven(paths: &Toolpaths, soft_walls: f32) -> f32 {
-        let mut cfg = SimConfig::default();
+        let mut cfg = SimConfig { method: Method::Process, ..Default::default() };
         (cfg.effects.warping, cfg.effects.soft_walls) = (0.0, soft_walls);
         // The lumps grow from what comes out too much at the ends.
         cfg.printer.pressure_advance_error_s = 0.005;

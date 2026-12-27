@@ -611,8 +611,8 @@ pub const MATERIAL_FIELDS: &[Parameter] = &[
         unit: "J/(g·K)",
         min: 0.5,
         max: 4.0,
-        default: 1.8,
-        help: "Energy needed to warm a gram; more keeps the heat in the layer longer.",
+        default: 2.14,
+        help: "Energy needed to warm a gram of the melt; more keeps the heat in the layer longer.",
     },
     Parameter {
         path: "expansion_per_k",

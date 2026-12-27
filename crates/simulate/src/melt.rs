@@ -6,7 +6,7 @@ use crate::materials::MaterialProps;
 /// for a cylinder in air of about 3 m/s).
 const WIRE: [f32; 2] = [45.0, 255.0];
 /// How much a PLA line flows before it sets, at 215 °C with the fan in 25 °C air, 1/Pa: the neutral case.
-const USUAL: f32 = 2.929e-5;
+const USUAL: f32 = 9.802e-5;
 
 /// Viscosity at rest, Pa·s as a power of ten.
 pub(crate) fn viscosity(material: &MaterialProps, temp: f32) -> f32 {

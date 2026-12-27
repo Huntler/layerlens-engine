@@ -13,9 +13,9 @@ use crate::polymer::{self, Polymer};
 /// How one filament behaves, in the units the stages use.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialProps {
-    /// Density of the melt, g/cm³.
+    /// Density at room temperature, g/cm³.
     pub density_g_cm3: f32,
-    /// Specific heat capacity, J/(g·K).
+    /// Specific heat capacity of the melt, J/(g·K).
     pub heat_capacity_j_gk: f32,
     /// Linear thermal expansion, 1/K.
     pub expansion_per_k: f32,
@@ -99,15 +99,15 @@ impl MaterialProps {
 
 /// PLA: the reference material and the source of the neutral values.
 pub const PLA: MaterialProps = MaterialProps {
-    density_g_cm3: 1.24,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.8, // sourced (typical data sheet)
-    expansion_per_k: 68e-6,  // sourced (typical data sheet)
-    set_temp_c: 60.0,        // sourced (typical data sheet)
-    nozzle_c: 215.0,         // sourced (typical data sheet)
-    pressure_lag: 1.0,       // estimated (PLA is the neutral case)
-    oozing: 1.0,             // estimated (PLA is the neutral case)
-    gloss: 1.0,              // estimated (satin PLA)
-    stiffness_gpa: 3.5,      // sourced (typical data sheet)
+    density_g_cm3: 1.24,      // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.14, // sourced (Polymers 2025, 17, 2858)
+    expansion_per_k: 68e-6,   // sourced (typical data sheet)
+    set_temp_c: 60.0,         // sourced (typical data sheet)
+    nozzle_c: 215.0,          // sourced (typical data sheet)
+    pressure_lag: 1.0,        // estimated (PLA is the neutral case)
+    oozing: 1.0,              // estimated (PLA is the neutral case)
+    gloss: 1.0,               // estimated (satin PLA)
+    stiffness_gpa: 3.5,       // sourced (typical data sheet)
     warp_tendency: 1.0,
     polymer: polymer::PLA,
 };
@@ -115,7 +115,7 @@ pub const PLA: MaterialProps = MaterialProps {
 /// PETG: pushes late, oozes, and stays shiny.
 pub const PETG: MaterialProps = MaterialProps {
     density_g_cm3: 1.27,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.2, // sourced (typical data sheet)
+    heat_capacity_j_gk: 1.9, // typical of the melt
     expansion_per_k: 60e-6,  // sourced (typical data sheet)
     set_temp_c: 80.0,        // sourced (typical data sheet)
     nozzle_c: 240.0,         // sourced (typical data sheet)
@@ -130,7 +130,7 @@ pub const PETG: MaterialProps = MaterialProps {
 /// ABS: the classic warmer.
 pub const ABS: MaterialProps = MaterialProps {
     density_g_cm3: 1.04,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.4, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.2, // typical of the melt
     expansion_per_k: 90e-6,  // sourced (typical data sheet)
     set_temp_c: 100.0,       // sourced (typical data sheet)
     nozzle_c: 245.0,         // sourced (typical data sheet)
@@ -145,7 +145,7 @@ pub const ABS: MaterialProps = MaterialProps {
 /// ASA: ABS for outdoors, warps about as much.
 pub const ASA: MaterialProps = MaterialProps {
     density_g_cm3: 1.07,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.3, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.1, // typical of the melt
     expansion_per_k: 95e-6,  // sourced (typical data sheet)
     set_temp_c: 100.0,       // sourced (typical data sheet)
     nozzle_c: 250.0,         // sourced (typical data sheet)
@@ -160,7 +160,7 @@ pub const ASA: MaterialProps = MaterialProps {
 /// TPU: soft, so it hardly sags, hardly warps, but pushes very late and oozes.
 pub const TPU: MaterialProps = MaterialProps {
     density_g_cm3: 1.21,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.7, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.0, // typical of the melt
     expansion_per_k: 150e-6, // sourced (typical data sheet)
     set_temp_c: 45.0,        // sourced (typical data sheet)
     nozzle_c: 225.0,         // sourced (typical data sheet)
@@ -174,15 +174,15 @@ pub const TPU: MaterialProps = MaterialProps {
 
 /// Polycarbonate: hot, stiff, and warps as much as ABS.
 pub const PC: MaterialProps = MaterialProps {
-    density_g_cm3: 1.20,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.6, // between the solid's 1.2 and the melt's 1.92 (Polymers 2023, 15, 3147)
-    expansion_per_k: 68e-6,  // sourced (typical data sheet)
-    set_temp_c: 140.0,       // sourced (Polymers 2023, 15, 3147)
-    nozzle_c: 270.0,         // sourced (typical data sheet)
-    pressure_lag: 1.0,       // estimated
-    oozing: 0.8,             // estimated
-    gloss: 1.4,              // estimated
-    stiffness_gpa: 2.3,      // sourced (typical data sheet)
+    density_g_cm3: 1.20,      // sourced (typical data sheet)
+    heat_capacity_j_gk: 1.92, // sourced (Polymers 2023, 15, 3147)
+    expansion_per_k: 68e-6,   // sourced (typical data sheet)
+    set_temp_c: 140.0,        // sourced (Polymers 2023, 15, 3147)
+    nozzle_c: 270.0,          // sourced (typical data sheet)
+    pressure_lag: 1.0,        // estimated
+    oozing: 0.8,              // estimated
+    gloss: 1.4,               // estimated
+    stiffness_gpa: 2.3,       // sourced (typical data sheet)
     warp_tendency: 1.0,
     polymer: polymer::PC,
 };
@@ -190,7 +190,7 @@ pub const PC: MaterialProps = MaterialProps {
 /// Nylon: crystallises, shrinks and oozes.
 pub const PA: MaterialProps = MaterialProps {
     density_g_cm3: 1.12,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.9, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.6, // typical of the melt
     expansion_per_k: 90e-6,  // sourced (typical data sheet)
     set_temp_c: 60.0,        // sourced (typical data sheet)
     nozzle_c: 260.0,         // sourced (typical data sheet)
@@ -205,7 +205,7 @@ pub const PA: MaterialProps = MaterialProps {
 /// Polypropylene: light, soft, and lets go of nearly every plate.
 pub const PP: MaterialProps = MaterialProps {
     density_g_cm3: 0.90,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.9, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.6, // typical of the melt
     expansion_per_k: 110e-6, // sourced (typical data sheet)
     set_temp_c: 80.0,        // where it is solid enough: it has no glass above room temperature (estimated)
     nozzle_c: 230.0,         // sourced (typical data sheet)
@@ -220,7 +220,7 @@ pub const PP: MaterialProps = MaterialProps {
 /// Anything not recognised: a PLA-like middle ground.
 pub const GENERIC: MaterialProps = MaterialProps {
     density_g_cm3: 1.15,     // estimated
-    heat_capacity_j_gk: 1.5, // estimated
+    heat_capacity_j_gk: 2.0, // estimated
     expansion_per_k: 80e-6,  // estimated
     set_temp_c: 70.0,        // estimated
     nozzle_c: 235.0,         // estimated

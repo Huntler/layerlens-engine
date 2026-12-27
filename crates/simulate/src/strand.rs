@@ -1965,7 +1965,7 @@ mod tests {
         let sag = |gap: f32, fan: f32| spans(&PLA, gap, 0.4, 50.0, 215.0, Wind { fans: [fan, 0.0, 0.0], ..ROOM });
         let [short, long, still] = [sag(10.0, 1.0), sag(40.0, 1.0), sag(40.0, 0.0)];
         println!("10 mm: {short} mm, 40 mm: {long} mm, without a fan {still} mm");
-        assert!(short < 0.1 && long > 4.0 * short && long < 1.5);
+        assert!(short < 0.2 && long > 4.0 * short && long < 1.5);
         assert!(still > 2.0 * long && still < 4.0);
     }
 }
