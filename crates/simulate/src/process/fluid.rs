@@ -73,6 +73,8 @@ pub(super) struct Flowing {
     tests: HashMap<(u32, u8, i32), [f32; 2]>,
     /// The channel by itself, and with the usual pressure below the nozzle.
     channel: Option<[Channel; 2]>,
+    /// Plastic stored in the nozzle when the last line ended, mm³.
+    rest: f32,
     /// Pressure below the nozzle now, Pa, and the force with which the melt drags the part along, N.
     gap: f32,
     drags: f32,
@@ -96,6 +98,7 @@ impl Flowing {
             curves: HashMap::new(),
             tests: HashMap::new(),
             channel: None,
+            rest: f32::INFINITY,
             gap: 0.0,
             drags: 0.0,
             pending: VecDeque::new(),
@@ -308,7 +311,7 @@ impl State<'_> {
         self.strand = Some((key, sinks));
         self.scar[1] += long;
         let Some(flowing) = &mut self.flowing else { return };
-        flowing.tail = Some(segment.b);
+        (flowing.tail, flowing.rest) = (Some(segment.b), self.tip.stored);
         flowing.pending.push_back(Pending {
             plain: *plain,
             on,
@@ -334,7 +337,10 @@ impl State<'_> {
             self.tip.stored = rest;
         }
         let seams = if plain.flags & SEAM != 0 { self.job.cfg.effects.seams } else { 1.0 };
-        self.tip.stored = rest + seams * (self.tip.stored.max(rest - super::DROOLS * self.tip.full) - rest);
+        // On the way here no more than a drop has run out of what there was at the end of the path before. What that one took is gone.
+        let had = self.flowing.as_ref().map_or(rest, |f| f.rest);
+        let stored = self.tip.stored.max(had.min(rest) - super::DROOLS * self.tip.full);
+        self.tip.stored = rest + seams * (stored - rest);
     }
 
     /// How far the nozzle is off where it should be, mm: the melt drags the part along, and the belts have play.
