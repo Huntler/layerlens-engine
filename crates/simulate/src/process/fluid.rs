@@ -34,12 +34,15 @@ const WIDEST: f32 = 2.5;
 const EVENLY: f32 = 1.0;
 /// At least this share of a line stays when the nozzle ploughs through it: the trace is still there.
 const LEAST: f32 = 0.05;
-/// A cross-section is taken once the nozzle is this much further than its face reaches, mm.
-const BEHIND: f32 = 0.35;
+/// A place of a line is measured once the nozzle's face has been this far away from it, mm: half a line, the edge of the window in which the
+/// melt is followed, and the length over which a cross-section is taken.
+const BEHIND: f32 = 0.75;
 
 /// A place of a line where its cross-section will be looked at.
 #[derive(Clone, Copy)]
 struct Mark {
+    /// The nozzle has been far enough away since: all its melt lies.
+    left: bool,
     /// How far along the segment, and along the path, mm.
     f: f32,
     s: f32,
@@ -213,6 +216,18 @@ impl Flowing {
             let new = self.trail.count(&trail::Laid { at, volume, room, above: volume.max(0.0) * above / cold.max(1e-6), temps: l.temps });
             let owner = if had >= self.layer && l.dug > 0.5 * cold { had } else { new };
             self.land.set(l.cell, top, time, owner);
+        }
+    }
+
+    /// The nozzle is at `to`: marks the places it is far away from. After a sharp turn it comes back by what it has just laid, so the way
+    /// it has gone since says nothing.
+    fn leaves(&mut self, to: [f32; 2]) {
+        let reach = self.film.face.flat + BEHIND;
+        for p in &mut self.pending {
+            let (a, b) = (p.plain.a, p.plain.b);
+            for m in p.marks.iter_mut().filter(|m| !m.left) {
+                m.left = (0..2).any(|k| (mix(a[k], b[k], m.f) + m.off[k] - to[k]).abs() > reach);
+            }
         }
     }
 
@@ -448,7 +463,7 @@ impl State<'_> {
 
         let start = off(way.ends[0]);
         let mut s = self.begin(on, place(0.0, start), way);
-        let mut marks = vec![Mark { f: 0.0, s, off: start, pull: [0.0; 2], plane: way.top, grows: 0.0 }];
+        let mut marks = vec![Mark { left: false, f: 0.0, s, off: start, pull: [0.0; 2], plane: way.top, grows: 0.0 }];
         for k in 0..n {
             let (fa, fb) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
             let [sa, sb] = [fa, fb].map(|f| mix(way.ends[0], way.ends[1], f));
@@ -481,6 +496,7 @@ impl State<'_> {
 
             let pull = if pulled { self.pulled(looks, xy, dir, [way.top, w, h, ds], time, hot, [room.held, soft], plan) } else { 0.0 };
             marks.push(Mark {
+                left: false,
                 f: fb,
                 s,
                 off,
@@ -586,6 +602,7 @@ impl State<'_> {
             warms += feels.warms;
             self.tip.stored += feels.stuck / material.swollen(hot.melt_c);
         }
+        f.leaves(piece.to);
         f.at = piece.to;
         f.drags = force.max(0.0);
         let out = (f.trail.long, f.drags, warms);
@@ -614,8 +631,7 @@ impl State<'_> {
     /// Makes beads of the lines that the nozzle has left, or of all.
     fn emit(&mut self, all: bool) {
         while let Some(f) = &mut self.flowing {
-            let reach = f.film.face.flat + BEHIND;
-            if !f.pending.front().is_some_and(|p| all || p.marks.last().is_none_or(|m| m.s + reach < f.trail.long)) {
+            if !f.pending.front().is_some_and(|p| all || p.marks.iter().all(|m| m.left)) {
                 break;
             }
             let Some(p) = f.pending.pop_front() else { break };

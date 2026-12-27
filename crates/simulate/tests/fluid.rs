@@ -263,3 +263,23 @@ fn fast_lines_that_cross_get_what_is_fed() {
         assert!((share - 1.0).abs() < 0.015, "layer {l}: {share}");
     }
 }
+
+/// After a sharp turn the nozzle comes back past what it has just laid, whose melt is still in the film below it.
+#[test]
+fn a_line_is_whole_up_to_a_sharp_turn() {
+    // To and back at 25°, 30° from the axes, so that no side of the grid helps.
+    let turn = [28.0, 24.6];
+    let back = |deg: f32| [turn[0] - 8.0 * deg.to_radians().cos(), turn[1] - 8.0 * deg.to_radians().sin()];
+    // In short pieces, as slicers write curves.
+    let pieces = |a: [f32; 2], b: [f32; 2]| (0..40).map(move |i| [0, 1].map(|k| a[k] + (b[k] - a[k]) * i as f32 / 40.0));
+    let path: Vec<[f32; 2]> = pieces(back(30.0), turn).chain(pieces(turn, back(55.0))).chain([back(55.0)]).collect();
+    let got = print(2, 1.0, &|_| vec![path.clone()], &quiet());
+    for l in 0..2 {
+        let area = |b: &Bead| 0.5 * (0..2).map(|k| (b.width[k] - 0.2146 * b.height[k]) * b.height[k]).sum::<f32>();
+        // Away from the two ends.
+        let far = |b: &Bead| [back(30.0), back(55.0)].iter().all(|e| (middle(b)[0] - e[0]).hypot(middle(b)[1] - e[1]) > 1.0);
+        let least = got.layer(l).iter().filter(|b| far(b)).map(area).fold(f32::INFINITY, f32::min);
+        println!("layer {l}: at least {:.2} of the planned cross-section, {:.3} of the filament", least / AREA, volume(got.layer(l)) / (16.0 * AREA));
+        assert!(least > 0.4 * AREA, "layer {l}: {least}");
+    }
+}
