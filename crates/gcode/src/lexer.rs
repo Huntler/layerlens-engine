@@ -510,12 +510,8 @@ fn log_machine_command(letter: u8, major: u32, rest: &[u8], out: &mut ChunkOut) 
             };
             out.cmds.push(Cmd::Wait(s));
         }
-        (b'G', 10 | 11) => {
-            // Firmware retraction (G10 in, G11 out); any other parameter means something else: skip.
-            if parse_params(rest).mask == 0 {
-                out.cmds.push(Cmd::FwRetract(major == 10));
-            }
-        }
+        // Firmware retraction (G10 in, G11 out); any other parameter means something else: skip.
+        (b'G', 10 | 11) if parse_params(rest).mask == 0 => out.cmds.push(Cmd::FwRetract(major == 10)),
         (b'G', 28) => {
             // Homed axes go to 0 unless unknown; keep it simple: the next move jumps and syncs.
             out.cmds.push(Cmd::Jump);
