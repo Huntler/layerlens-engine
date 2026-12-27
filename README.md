@@ -16,6 +16,9 @@ The [scene guide](crates/render/scenes/README.md) explains how to make scenes.
 
 ## Build
 
+The G-code of the tests and the demo prints are in [Git LFS](https://git-lfs.com). Install it before you clone, or run
+`git lfs install && git lfs pull` afterwards.
+
 ```sh
 cargo test --release --workspace   # GPU tests skip without a GPU
 ```
