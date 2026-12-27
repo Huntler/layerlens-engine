@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Smaller caches and faster builds; debug info is not needed here.
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Runners have no real GPU. WGPU_BACKEND names a backend the system does not have, so the GPU tests
+          # skip themselves instead of running on a software or virtual adapter.
+          - os: ubuntu-22.04
+            wgpu: metal
+          - os: windows-latest
+            wgpu: metal
+          - os: macos-latest
+            wgpu: vulkan
+    env:
+      WGPU_BACKEND: ${{ matrix.wgpu }}
+    steps:
+      # Windows runners would check out with CRLF line endings.
+      - run: git config --global core.autocrlf false
+        shell: bash
+        working-directory: .
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # A fixed version: new lints of a newer compiler must not fail the build. Raise it on purpose.
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --release --workspace --exclude layerlens-render
+      # One at a time: the render tests share the GPU.
+      - run: cargo test --locked --release -p layerlens-render -- --test-threads=1
