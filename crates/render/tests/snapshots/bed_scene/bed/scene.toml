@@ -1,0 +1,11 @@
+# The print bed of the snapshot test. The engine ships no bed scene (the apps bring their own); this one is the plate
+# the engine draws (`bed_plate`) and nothing else.
+label = "BED"
+
+[camera]
+yaw = 0.5
+pitch = 0.65
+zoom = 1.1
+
+[plate]
+default = "textured"
