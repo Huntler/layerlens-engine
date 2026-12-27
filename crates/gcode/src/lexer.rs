@@ -607,11 +607,12 @@ fn parse_code_number(code: &[u8], mut i: usize) -> (Option<u32>, u32, usize) {
     if i == s {
         return (None, 0, i);
     }
-    let mut minor = 0;
+    let mut minor: u32 = 0;
     if i < code.len() && code[i] == b'.' {
         i += 1;
         while i < code.len() && code[i].is_ascii_digit() {
-            minor = minor * 10 + (code[i] - b'0') as u32;
+            // Saturating, as above: a file may carry any number of digits.
+            minor = minor.saturating_mul(10).saturating_add((code[i] - b'0') as u32);
             i += 1;
         }
     }

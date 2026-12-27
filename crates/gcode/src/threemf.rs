@@ -7,6 +7,25 @@ use quick_xml::events::Event;
 
 use crate::{Cancel, Error, Options, Progress, Toolpaths, read_bytes};
 
+/// The most one file of an archive may unpack to. A few megabytes can unpack to more than any memory holds.
+const MAX_ENTRY: u64 = 1 << 30;
+/// How deep the XML may nest; the files of a project stay below ten.
+const MAX_DEPTH: usize = 64;
+
+/// Unpacks one file of an archive. The size the archive states is only a claim, so it is not trusted.
+fn unpack<R: Read>(entry: &mut zip::read::ZipFile<'_, R>) -> Result<Vec<u8>, Error> {
+    let too_big = || Error::Archive(format!("{} is too big", entry.name()));
+    if entry.size() > MAX_ENTRY {
+        return Err(too_big());
+    }
+    let mut out = Vec::with_capacity(entry.size().min(1 << 26) as usize);
+    entry.by_ref().take(MAX_ENTRY + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > MAX_ENTRY {
+        return Err(Error::Archive(format!("{} is too big", entry.name())));
+    }
+    Ok(out)
+}
+
 fn archive(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, Error> {
     zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Archive(e.to_string()))
 }
@@ -26,9 +45,7 @@ pub fn plates_3mf(bytes: &[u8]) -> Result<Vec<u32>, Error> {
 pub fn plate_bytes_3mf(bytes: &[u8], plate: u32) -> Result<Vec<u8>, Error> {
     let mut zip = archive(bytes)?;
     let mut f = zip.by_name(&format!("Metadata/plate_{plate}.gcode")).map_err(|_| Error::PlateNotFound(plate))?;
-    let mut out = Vec::with_capacity(f.size() as usize);
-    f.read_to_end(&mut out)?;
-    Ok(out)
+    unpack(&mut f)
 }
 
 /// Reads one plate (1-based) of a `.gcode.3mf` archive.
@@ -109,6 +126,9 @@ fn walk(xml: &str, mut see: impl FnMut(&[String], &Attrs)) -> Result<(), Error> 
         let event = reader.read_event().map_err(|e| bad(&e))?;
         match &event {
             Event::Start(e) | Event::Empty(e) => {
+                if open.len() == MAX_DEPTH {
+                    return Err(bad(&"the XML nests too deeply"));
+                }
                 open.push(String::from_utf8_lossy(e.local_name().as_ref()).into_owned());
                 let mut attrs = Attrs::new();
                 for a in e.attributes().flatten() {
@@ -220,8 +240,7 @@ pub fn assembly_3mf(bytes: &[u8]) -> Result<Option<Assembly>, Error> {
     const STRIDE: f64 = 1.2;
     let mut zip = archive(bytes)?;
     let mut text = |name: &str| {
-        let mut out = Vec::new();
-        zip.by_name(name).ok()?.read_to_end(&mut out).ok()?;
+        let out = unpack(&mut zip.by_name(name).ok()?).ok()?;
         Some(String::from_utf8_lossy(&out).into_owned())
     };
     let (Some(model), Some(settings)) = (text("3D/3dmodel.model"), text("Metadata/model_settings.config")) else { return Ok(None) };
