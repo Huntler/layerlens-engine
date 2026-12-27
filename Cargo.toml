@@ -5,23 +5,23 @@ members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optic
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-layerlens-toolpath = { path = "crates/toolpath", version = "0.1.0" }
-layerlens-gcode = { path = "crates/gcode", version = "0.1.0" }
-layerlens-heightgrid = { path = "crates/heightgrid", version = "0.1.0" }
-layerlens-voxel = { path = "crates/voxel", version = "0.1.0" }
-layerlens-optics = { path = "crates/optics", version = "0.1.0" }
-layerlens-beads = { path = "crates/beads", version = "0.1.0" }
-layerlens-simulate = { path = "crates/simulate", version = "0.1.0" }
-layerlens-inspect = { path = "crates/inspect", version = "0.1.0" }
-layerlens-optimize = { path = "crates/optimize", version = "0.1.0" }
-layerlens-render = { path = "crates/render", version = "0.1.0", default-features = false }
-layerlens-egui = { path = "crates/egui", version = "0.1.0" }
+layerlens-toolpath = { path = "crates/toolpath", version = "0.1.0-rc.1" }
+layerlens-gcode = { path = "crates/gcode", version = "0.1.0-rc.1" }
+layerlens-heightgrid = { path = "crates/heightgrid", version = "0.1.0-rc.1" }
+layerlens-voxel = { path = "crates/voxel", version = "0.1.0-rc.1" }
+layerlens-optics = { path = "crates/optics", version = "0.1.0-rc.1" }
+layerlens-beads = { path = "crates/beads", version = "0.1.0-rc.1" }
+layerlens-simulate = { path = "crates/simulate", version = "0.1.0-rc.1" }
+layerlens-inspect = { path = "crates/inspect", version = "0.1.0-rc.1" }
+layerlens-optimize = { path = "crates/optimize", version = "0.1.0-rc.1" }
+layerlens-render = { path = "crates/render", version = "0.1.0-rc.1", default-features = false }
+layerlens-egui = { path = "crates/egui", version = "0.1.0-rc.1" }
 egui = "0.37"
 egui-wgpu = "0.37"
 wgpu = "30"

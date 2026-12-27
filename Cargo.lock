@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-beads"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "bytemuck",
  "layerlens-gcode",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-egui"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-gcode"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "layerlens-optics",
  "layerlens-toolpath",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-heightgrid"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "layerlens-toolpath",
  "layerlens-voxel",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-inspect"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "layerlens-beads",
  "layerlens-gcode",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-optics"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-optimize"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "layerlens-beads",
  "layerlens-gcode",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-render"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "layerlens-simulate"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "layerlens-beads",
  "layerlens-gcode",
@@ -786,11 +786,11 @@ dependencies = [
 
 [[package]]
 name = "layerlens-toolpath"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 
 [[package]]
 name = "layerlens-voxel"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "layerlens-gcode",
  "layerlens-toolpath",
