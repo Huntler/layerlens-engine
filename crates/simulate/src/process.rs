@@ -673,7 +673,11 @@ pub(crate) fn run(
             next = next.max(m + 1);
             let segments = &job.paths.layers[pass.layer].segments;
             let ends = ends(&segments[i as usize], pass.lines.get(k + 1).map(|n| &segments[n[1] as usize]));
-            state.line(m, &segments[i as usize], &plain.beads[bead as usize], (pass.layer, ends), &plan, &mut watch);
+            if state.flowing.is_some() {
+                state.flow_line(m, &segments[i as usize], &plain.beads[bead as usize], (pass.layer, ends), &plan, &mut watch);
+            } else {
+                state.line(m, &segments[i as usize], &plain.beads[bead as usize], (pass.layer, ends), &plan, &mut watch);
+            }
             watch.done += 1.0;
             (watch.nozzle, watch.time_s) = (job.motion.moves[m].to, job.plan[m].t0);
             if k % CLOCK == 0 {
@@ -1030,9 +1034,6 @@ impl<'a> State<'a> {
     /// Lays one line: move `m`, which makes `segment`, `plain` in the plain print. `at`: its layer, and how free its
     /// end is.
     fn line(&mut self, m: usize, segment: &Segment, plain: &Bead, at: (usize, f32), plan: &Plan, watch: &mut Watch) {
-        if self.flowing.is_some() {
-            return self.flow_line(m, segment, plain, at, plan, watch);
-        }
         let job = self.job;
         let (mv, p, cfg) = (&job.motion.moves[m], &job.plan[m], job.cfg);
         let d = [segment.b[0] - segment.a[0], segment.b[1] - segment.a[1]];

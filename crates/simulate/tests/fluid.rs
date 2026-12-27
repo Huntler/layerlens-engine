@@ -95,7 +95,7 @@ fn a_wall_gets_as_high_and_wide_as_asked() {
 fn a_solid_field_shows_the_flow() {
     let field = |flow: f32| {
         let lines = |l: usize| {
-            let line = |c: f32| if l % 2 == 0 { vec![[20.0, c], [23.7, c]] } else { vec![[c, 20.0], [c, 23.7]] };
+            let line = |c: f32| if l.is_multiple_of(2) { vec![[20.0, c], [23.7, c]] } else { vec![[c, 20.0], [c, 23.7]] };
             (0..10).map(|i| line(20.0 + i as f32 * APART)).collect()
         };
         let got = print(5, flow, &lines, &quiet());

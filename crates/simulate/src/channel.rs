@@ -49,6 +49,7 @@ pub(crate) struct Shape {
 
 /// A steady flow through it.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Melted {
     /// mm³/s, as cold filament volume.
     pub flow: f32,

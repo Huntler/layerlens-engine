@@ -171,7 +171,7 @@ impl Flowing {
             self.land.set(l.cell, top, time);
             let area = cell * cell;
             let at = self.film.middle(l.cell);
-            self.trail.count(&trail::Laid { at, volume: (cold - l.dug) * area, room, above: above * area, hangs: l.hangs, temps: l.temps });
+            self.trail.count(&trail::Laid { at, volume: (cold - l.dug) * area, room, above: above * area, temps: l.temps });
         }
     }
 

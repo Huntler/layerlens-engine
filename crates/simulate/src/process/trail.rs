@@ -19,14 +19,13 @@ struct Point {
 }
 
 /// Plastic in a piece of the path, mm³, and with it: how far to the left, how thick the room for it was, what stands above the nozzle's
-/// height, what hangs, and how warm it is.
+/// height, and how warm it is.
 #[derive(Clone, Copy, Debug, Default)]
 struct Piece {
     volume: f32,
     aside: f32,
     room: f32,
     above: f32,
-    hangs: f32,
     temps: [f32; LAYERS],
 }
 
@@ -40,7 +39,6 @@ pub(super) struct Laid {
     pub room: f32,
     /// Part of the volume above the height of the nozzle.
     pub above: f32,
-    pub hangs: bool,
     pub temps: [f32; LAYERS],
 }
 
@@ -53,9 +51,8 @@ pub(super) struct Section {
     pub aside: f32,
     /// Mean thickness of the room below the nozzle, mm.
     pub room: f32,
-    /// Shares of it above the nozzle's height, and with nothing below.
+    /// Share of it above the nozzle's height.
     pub above: f32,
-    pub hangs: f32,
     pub temps: [f32; LAYERS],
 }
 
@@ -119,7 +116,6 @@ impl Trail {
             piece.aside += v * aside;
             piece.room += v * l.room;
             piece.above += l.above * share;
-            piece.hangs += if l.hangs { v } else { 0.0 };
             (0..LAYERS).for_each(|i| piece.temps[i] += v * l.temps[i]);
         }
     }
@@ -138,7 +134,6 @@ impl Trail {
             sum.aside += weight * p.aside;
             sum.room += weight * p.room;
             sum.above += weight * p.above;
-            sum.hangs += weight * p.hangs;
             (0..LAYERS).for_each(|i| sum.temps[i] += weight * p.temps[i]);
         }
         let v = if sum.volume > 1e-9 { sum.volume } else { f32::INFINITY };
@@ -147,7 +142,6 @@ impl Trail {
             aside: sum.aside / v,
             room: sum.room / v,
             above: sum.above / v,
-            hangs: sum.hangs / v,
             temps: sum.temps.map(|t| t / v),
         }
     }

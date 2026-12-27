@@ -588,12 +588,11 @@ impl Film {
         let mut sides = std::mem::take(&mut self.sides);
         sides.clear();
         sides.resize(self.cells.len(), [[0.0; LAYERS]; 2]);
-        for i in 0..self.cells.len() - n {
+        for (i, side) in sides.iter_mut().enumerate().take(self.cells.len() - n) {
             for (axis, j) in [(0, i + 1), (1, i + n)] {
-                if self.cells[i].thick + self.cells[j].thick + self.flows[i].source + self.flows[j].source > 0.0 && self.flows[i].kind == Kind::Film
-                    || self.flows[j].kind == Kind::Film
-                {
-                    sides[i][axis] = self.through(i, j, push.speed[axis], push.dt);
+                let wet = self.cells[i].thick + self.cells[j].thick + self.flows[i].source + self.flows[j].source > 0.0;
+                if wet && (self.flows[i].kind == Kind::Film || self.flows[j].kind == Kind::Film) {
+                    side[axis] = self.through(i, j, push.speed[axis], push.dt);
                 }
             }
         }

@@ -6,7 +6,10 @@ use std::sync::Arc;
 use layerlens_beads::{self as beads, Bead, BeadPrint, Bvh, Part, Placement, STRING};
 use layerlens_gcode::{Cancel, Feature, Toolpaths};
 use layerlens_inspect::{self as inspect, Severity};
-use layerlens_simulate::{config::SimConfig, simulate};
+use layerlens_simulate::{
+    config::{Method, SimConfig},
+    simulate,
+};
 use rayon::prelude::*;
 
 use crate::Error;
@@ -76,7 +79,9 @@ impl Measures {
 
 /// Runs the simulation with another seed than the config's.
 fn print(paths: &Toolpaths, config: &SimConfig, more: u64, cancel: &Cancel) -> Result<BeadPrint, Error> {
-    let config = SimConfig { seed: config.seed + more, enabled: true, ..config.clone() };
+    // Dozens of runs are compared with each other: solving the fluid in each would take days.
+    let method = if config.method == Method::Fluid { Method::Process } else { config.method };
+    let config = SimConfig { seed: config.seed + more, enabled: true, method, ..config.clone() };
     simulate(paths, &config, &(), cancel).map_err(|e| if cancel.is_cancelled() { Error::Cancelled } else { Error::Simulation(e.to_string()) })
 }
 
