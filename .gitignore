@@ -4,3 +4,8 @@ target/
 fuzz/target/
 fuzz/artifacts/
 fuzz/corpus/
+# Local development notes
+/SPEC.md
+/DECISIONS.md
+/TODO.md
+/IMPROVEMENTS.md

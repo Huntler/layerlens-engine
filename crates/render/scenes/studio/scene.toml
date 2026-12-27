@@ -1,4 +1,4 @@
-# Studio (§8.1): a desk fading into a dark backdrop. The neutral default.
+# Studio: a desk fading into a dark backdrop. The neutral default.
 label = "STUDIO"
 description = "A desk that fades into a dark backdrop."
 order = 1

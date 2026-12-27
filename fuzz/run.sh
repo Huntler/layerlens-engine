@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fuzzes every target (§16 A10). Needs a nightly toolchain with cargo-fuzz.
+# Fuzzes every target. Needs a nightly toolchain with cargo-fuzz.
 #   fuzz/run.sh [seconds] [work folder]
 # Six parser workers run at once (four on plain G-code, one on each .gcode.3mf way in), then the config for a short while.
 set -u

@@ -1,4 +1,4 @@
-//! Parser fixtures (§16 A1): files sliced by PrusaSlicer, OrcaSlicer and CuraEngine, see `data/README.md`.
+//! Parser fixtures: files sliced by PrusaSlicer, OrcaSlicer and CuraEngine, see `data/README.md`.
 //!
 //! Every expected value is the slicer's own statistic or the geometry of the model, never a parser result.
 

@@ -13,7 +13,7 @@
 use egui::{Color32, CursorIcon, FontId, Pos2, Rect, Sense, Vec2};
 use layerlens_render::{self as render, Camera, Light, Quality, Scene, Viewport};
 
-/// Interaction constants (§13.4).
+/// Interaction constants.
 pub mod input {
     /// Yaw per dragged point (radians).
     pub const YAW_PER_PX: f32 = -0.008;

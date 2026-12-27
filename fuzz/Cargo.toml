@@ -1,4 +1,4 @@
-# Fuzz targets (§16 A10). Needs a nightly toolchain and cargo-fuzz; `fuzz/run.sh` runs them all.
+# Fuzz targets. Needs a nightly toolchain and cargo-fuzz; `fuzz/run.sh` runs them all.
 [package]
 name = "layerlens-fuzz"
 version = "0.0.0"

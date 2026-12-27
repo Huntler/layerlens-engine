@@ -1,4 +1,4 @@
-//! Inputs that once broke the parser (§16 A10): found by the fuzz targets in `fuzz/`, or by reading the code with the
+//! Inputs that once broke the parser: found by the fuzz targets in `fuzz/`, or by reading the code with the
 //! same question in mind.
 
 use layerlens_gcode::{self as gcode, Cancel, Options, Toolpaths};

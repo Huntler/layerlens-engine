@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn pla_cools_in_seconds() {
-        // PLAN.md section 4.4: about 3 s with the fan, 15 s without.
+        // Expected: about 3 s with the fan, 15 s without.
         assert!((cooling_s(&PLA, 0.42, 0.2, 1.0) - 3.0).abs() < 0.3);
         assert!((cooling_s(&PLA, 0.42, 0.2, 0.0) - 15.0).abs() < 1.0);
     }

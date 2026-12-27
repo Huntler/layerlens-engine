@@ -1,4 +1,4 @@
-//! A7: small renders at 16 spp, compared with the pictures in `snapshots/` by ΔE2000. They skip with a message when no
+//! Small renders at 16 spp, compared with the pictures in `snapshots/` by ΔE2000. They skip with a message when no
 //! GPU is available. The pictures were rendered on one GPU; the tolerance is for drivers and compilers, not for changes
 //! of the look. After an intended change write them again with `LAYERLENS_UPDATE_SNAPSHOTS=1`, and look at them.
 
@@ -13,7 +13,7 @@ use layerlens_simulate::{self as simulate, config::SimConfig};
 use layerlens_voxel::{self as voxel, Resolution};
 
 const SIZE: [u32; 2] = [256, 192];
-/// The limits of §16 A7.
+/// The limits: the mean and the 95th percentile of ΔE.
 const MEAN_DE: f32 = 1.0;
 const P95_DE: f32 = 3.0;
 

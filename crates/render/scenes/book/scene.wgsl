@@ -1,4 +1,4 @@
-// Book on a pillow (§8.2): an open book with typeset pages on a knitted pillow on an oak table.
+// Book on a pillow: an open book with typeset pages on a knitted pillow on an oak table.
 // The print rests on the pages across the spine. Everything is a procedural height field around the print centre.
 
 const M_PAGE: u32 = 2u;

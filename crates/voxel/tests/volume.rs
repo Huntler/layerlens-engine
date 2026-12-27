@@ -1,4 +1,4 @@
-//! Volume tests (§16 A2, A6) and determinism.
+//! Volume tests and determinism.
 
 use std::path::PathBuf;
 
@@ -14,7 +14,7 @@ fn demo(name: &str) -> Option<gcode::Toolpaths> {
     Some(gcode::read_path(&p, &Options::default(), &(), &Cancel::new()).expect("read"))
 }
 
-/// A2: voxel volume vs extruded volume at Standard, within 5%.
+/// Voxel volume vs extruded volume at Standard, within 5%.
 #[test]
 fn volume_matches_extrusion() {
     let g = gcode::synth::four_colour_fixture();
@@ -66,7 +66,7 @@ fn solid_masks_match_the_attributes() {
     }
 }
 
-/// A6: on a device with 128 MB bindings the fox at Hero drops to a coarser preset with a message.
+/// On a device with 128 MB bindings the fox at Hero drops to a coarser preset with a message.
 #[test]
 fn memory_guard_downgrades() {
     let Some(p) = demo("multi-color-big.gcode.3mf") else { return };

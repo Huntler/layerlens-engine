@@ -1,4 +1,4 @@
-//! Scenes (called *settings* in the spec and the API): data-driven environments the print is shown in.
+//! Scenes (called *settings* in the API): data-driven environments the print is shown in.
 //!
 //! A scene is a folder with a `scene.toml` manifest and a `scene.wgsl` shader implementing three functions
 //! (`scene_trace`, `scene_surface`, `scene_background`), plus optional texture files. This crate's `scenes/`

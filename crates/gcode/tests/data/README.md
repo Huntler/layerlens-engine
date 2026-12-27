@@ -1,4 +1,4 @@
-# Sliced fixtures (SPEC §16 A1)
+# Sliced fixtures
 
 Real slicer output, kept exactly as written; used by `../slicers.rs`. 0.4 mm nozzle, 1.75 mm PLA, 0.2 mm layers.
 

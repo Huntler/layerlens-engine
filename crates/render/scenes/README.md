@@ -17,7 +17,7 @@ scenes/
 └── README.md          this file
 ```
 
-In the code and the spec a scene is called a *setting* (`render::Setting`, `render::SettingDef`); `render::Scene` is
+In the code a scene is called a *setting* (`render::Setting`, `render::SettingDef`); `render::Scene` is
 something else (the print on the GPU).
 
 ## Quick start

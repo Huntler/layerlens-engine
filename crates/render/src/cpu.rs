@@ -98,7 +98,7 @@ pub fn column_color(v: &Volume, filaments: &[layerlens_optics::Filament], x: i64
     Some(layerlens_optics::column_color(&stack, under))
 }
 
-/// Reference of the shading model (§7.1, §8) for an unshadowed flat top with normal +Z: the displayed linear colour
+/// Reference of the shading model for an unshadowed flat top with normal +Z: the displayed linear colour
 /// of a surface with diffuse `albedo` and `roughness`, seen along `view` (unit vector from the surface to the eye),
 /// under the studio key light and sky, after exposure normalisation (before the tone curve).
 pub fn shade_flat_top(albedo: [f32; 3], roughness: f32, light: &crate::Light, view: [f32; 3]) -> [f32; 3] {

@@ -476,7 +476,7 @@ fn rasterize(layer: &Layer, li: usize, g: &Grid, opts: &BuildOptions) -> Slice {
     let mut seg_a = vec![NONE; n];
     let (mut weight_c, mut weight_a) = sublayer_weights(segs, layer, n);
     let mut seam = vec![false; n];
-    // 4 × 4 sub-samples per voxel (spec: at least 2 × 2).
+    // 4 × 4 sub-samples per voxel.
 
     let mut sc = Scratch {
         rect,

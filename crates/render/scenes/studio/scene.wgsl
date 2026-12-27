@@ -1,4 +1,4 @@
-// Studio (§8.1): a desk that fades into a dark backdrop over 260 mm from the print's centre.
+// Studio: a desk that fades into a dark backdrop over 260 mm from the print's centre.
 
 const M_DESK: u32 = 1u;
 

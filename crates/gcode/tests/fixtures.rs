@@ -1,4 +1,4 @@
-//! Parser fixtures (§16 A1) on the demo files, and robustness against garbage input.
+//! Parser fixtures on the demo files, and robustness against garbage input.
 
 use std::path::PathBuf;
 

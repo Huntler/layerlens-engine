@@ -1,4 +1,4 @@
-//! GPU acceptance tests (§16 A3, A7, A8). They skip with a message when no GPU is available.
+//! GPU acceptance tests. They skip with a message when no GPU is available.
 
 use layerlens_gcode::{self as gcode, synth};
 use layerlens_optics::{self as optics, Library};
@@ -94,7 +94,7 @@ fn pipelines_build_and_render() {
     assert!(img.pixels.chunks(4).any(|p| &p[0..3] != first), "image is uniform");
 }
 
-/// A3: a flat 4-colour print, front-lit, top view: each plateau within ΔE 2 of the closed-form fold, with the
+/// A flat 4-colour print, front-lit, top view: each plateau within ΔE 2 of the closed-form fold, with the
 /// non-metal reflections of R1 on (the default) and off.
 #[test]
 fn flat_colours_match_the_optics_model() {
@@ -110,7 +110,7 @@ fn a3_worst(device: &render::wgpu::Device, queue: &render::wgpu::Queue, reflecti
     let (device, queue) = (device.clone(), queue.clone());
     let mut setting = Setting::studio();
     setting.options_mut().reflections = reflections;
-    // A3 measures the optics model on a perfect print (R5's dust and layer colour shifts would land on the plateaus).
+    // This measures the optics model on a perfect print (dust and layer colour shifts would land on the plateaus).
     setting.options_mut().imperfections = 0.0;
     setting.options_mut().lens.dof = false;
     setting.options_mut().lens.vignette = false;
@@ -147,7 +147,7 @@ fn a3_worst(device: &render::wgpu::Device, queue: &render::wgpu::Queue, reflecti
             })
             .collect();
         let fold = optics::column_color(&stack, under);
-        // The fold as the §7.1 shading model shows it on a flat lit top (diffuse·(1 − F) plus the GGX sheen).
+        // The fold as the shading model shows it on a flat lit top (diffuse·(1 − F) plus the GGX sheen).
         // The key light at this plateau: the area light's distance falloff (R2) relative to the print's centre.
         let key = layerlens_render::cpu::key_at(&scene.setting().def.manifest.light, &light, scene.bounds().center(), [x, 120.0, 1.2]);
         let view = layerlens_render::cpu::shade_flat_top_lit(fold, 0.75, [-frame.fwd[0], -frame.fwd[1], -frame.fwd[2]], reflections, &key);
@@ -208,7 +208,7 @@ fn light_passes_through_translucent_plastic() {
     assert!(translucent > 1.1 * opaque, "translucent {translucent}, opaque {opaque}");
 }
 
-/// A7: same input and seed → identical image.
+/// Same input and seed → identical image.
 #[test]
 fn rendering_is_deterministic() {
     let Some((device, queue)) = device() else { return };
@@ -256,7 +256,7 @@ fn imperfections_are_deterministic_and_switch_off() {
     assert_ne!(a.pixels, c.pixels);
 }
 
-/// A8: at 1 spp the denoised image is closer to a converged reference than the raw one; at 16, 64 and 256 spp the
+/// At 1 spp the denoised image is closer to a converged reference than the raw one; at 16, 64 and 256 spp the
 /// denoiser adds no visible bias.
 #[test]
 fn denoiser_helps_and_is_unbiased() {
@@ -290,9 +290,9 @@ fn denoiser_helps_and_is_unbiased() {
     }
 }
 
-/// Adaptive sampling: converged tiles stop tracing. The result is deterministic (A7),
+/// Adaptive sampling: converged tiles stop tracing. The result is deterministic,
 /// differs from the uniform render at the same sample count (some tile did stop), and the denoised image stays
-/// within the A8 bias limit of the raw image at 32 and 64 samples, where tiles stop at different counts.
+/// within the bias limit of the raw image at 32 and 64 samples, where tiles stop at different counts.
 #[test]
 fn adaptive_sampling_stops_tiles_and_stays_unbiased() {
     let Some((device, queue)) = device() else { return };
@@ -308,7 +308,7 @@ fn adaptive_sampling_stops_tiles_and_stays_unbiased() {
     let uniform =
         render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: 48, denoise: true, adaptive: false }).expect("uniform");
     assert_ne!(a.pixels, uniform.pixels, "no tile stopped: adaptive sampling did nothing");
-    // Bias against the raw image at the same sample counts, as A8 does (16 samples cannot stop a tile: the minimum).
+    // Bias against the raw image at the same sample counts, as the denoiser test does (16 samples cannot stop a tile: the minimum).
     for (spp, block) in [(32u32, 8u32), (64, 4)] {
         let raw =
             render::still(&device, &queue, &scene, &cam, &l, size, render::Still { samples: spp, denoise: false, adaptive: true }).expect("raw");
@@ -449,7 +449,7 @@ fn broken_scene_is_reported() {
 
 #[cfg(feature = "looks")]
 /// Looks: Clean takes the plain GPU path (identical bytes); the linear readback developed on the CPU at a vanishing
-/// strength matches the GPU's own develop pass, across tile borders; a look with a seed is deterministic (A7).
+/// strength matches the GPU's own develop pass, across tile borders; a look with a seed is deterministic.
 #[test]
 fn looks_develop_linear_stills() {
     let Some((device, queue)) = device() else { return };
