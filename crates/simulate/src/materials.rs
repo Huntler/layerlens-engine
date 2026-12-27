@@ -62,15 +62,32 @@ impl MaterialProps {
 
     /// Temperature at which a gram holds this much heat against the softening temperature, °C: [`Self::enthalpy`] turned round.
     pub(crate) fn temp_of(&self, enthalpy: f32) -> f32 {
-        let mut temp = self.set_temp_c + enthalpy / self.heat_capacity_j_gk;
-        for _ in 0..8 {
-            let step = (self.enthalpy(temp) - enthalpy) / self.heat_at(temp);
-            temp -= step;
-            if step.abs() < 1e-3 {
-                break;
-            }
-        }
-        temp
+        let (cold, h) = (self.polymer.cold_heat, enthalpy / self.heat_capacity_j_gk);
+        // Where the ramp ends, and in it `a·x² + b·x`.
+        let (low, high) = (-STEPS * (1.0 + 3.0 * cold) / 4.0, STEPS * (3.0 + cold) / 4.0);
+        let above = if h >= high {
+            STEPS + h - high
+        } else if h <= low {
+            -STEPS + (h - low) / cold
+        } else {
+            let (a, b) = ((1.0 - cold) / (4.0 * STEPS), (1.0 + cold) / 2.0);
+            2.0 * h / (b + (b * b + 4.0 * a * h).max(0.0).sqrt())
+        };
+        self.set_temp_c + above
+    }
+
+    /// Temperature of a gram of `temp` °C that takes up `joules`, J/g.
+    pub(crate) fn warmed(&self, temp: f32, joules: f32) -> f32 {
+        let capacity = self.heat_at(temp);
+        self.across(temp, temp + joules / capacity, capacity)
+    }
+
+    /// Where a gram of `temp` °C ends up that would reach `to` if its heat capacity stayed `capacity`, that at `temp`.
+    #[inline]
+    pub(crate) fn across(&self, temp: f32, to: f32, capacity: f32) -> f32 {
+        // Clear of the ramp the capacity is constant, and nothing is lost to rounding on the way there and back.
+        let (was, is) = (temp - self.set_temp_c, to - self.set_temp_c);
+        if was.min(is) >= STEPS || was.max(is) <= -STEPS { to } else { self.temp_of(self.enthalpy(temp) + capacity * (to - temp)) }
     }
 
     /// Volume at a temperature against that at room temperature: the glass grows slowly, the melt faster.

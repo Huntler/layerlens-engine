@@ -17,6 +17,7 @@ mod channel;
 mod collapse;
 pub mod config;
 mod film;
+mod cooling;
 mod flow;
 mod ground;
 mod heat;

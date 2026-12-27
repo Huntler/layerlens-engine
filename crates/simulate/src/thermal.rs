@@ -1,12 +1,14 @@
 //! Heat in the whole part: a grid that fills as the plastic is laid. Heat flows between full cells, goes off at every free
-//! face into the air, which the fans move, and into the plate below. Explicit steps, a few seconds long; slabs in which
-//! nothing changes any more rest until something does.
+//! face into the air, which the fans move, and into the plate below. A cell keeps its heat content, as the heat capacity
+//! steps where the plastic softens. Explicit steps, a few seconds long; slabs in which nothing changes any more rest until
+//! something does.
 //!
 //! A line is far smaller than a cell. How it cools on its own, on top of what the cell does, is up to the one who lays it.
 
 use layerlens_toolpath::MachineState;
 use rayon::prelude::*;
 
+use crate::cooling::{self, FILM, Fresh};
 use crate::materials::MaterialProps;
 use crate::nozzle::spreads;
 
@@ -83,11 +85,12 @@ pub(crate) struct Thermal {
     time: f64,
     pub around: Around,
     fans: [f32; 3],
-    /// Heat conduction, W/(m·K), and heat in a volume, J/(cm³·K).
-    conducts: f32,
+    material: MaterialProps,
+    /// Heat in a volume of the melt, J/(cm³·K): the flows are reckoned with it, and each cell then warms as its own heat
+    /// capacity lets it.
     holds: f32,
     /// Share that has crystallised, for a plastic that does so while it is printed.
-    crystals: Option<(MaterialProps, Vec<f32>)>,
+    crystals: Option<Vec<f32>>,
 }
 
 /// What a step needs to know about the air.
@@ -113,8 +116,9 @@ impl Thermal {
             log::info!("the print is large: heat is followed in cells of {cell:.1} mm");
         }
         let holds = material.density_g_cm3 * material.heat_capacity_j_gk;
-        // Six ways to conduct; what goes off at the faces is reckoned with the new temperature, so it sets no limit.
-        let rate = 6.0 * spreads(material) / (cell * cell);
+        // Six ways to conduct; what goes off at the faces is reckoned with the new temperature, so it sets no limit. The glass
+        // holds the least heat and changes the fastest.
+        let rate = 6.0 * spreads(material) / material.polymer.cold_heat.min(1.0) / (cell * cell);
         let quick = material.polymer.crystals.filter(|c| c.half_s < 600.0);
         Thermal {
             low,
@@ -131,9 +135,9 @@ impl Thermal {
             time: 0.0,
             around,
             fans: [0.0; 3],
-            conducts: material.polymer.conducts,
+            material: *material,
             holds,
-            crystals: quick.map(|_| (*material, vec![0.0; count])),
+            crystals: quick.map(|_| vec![0.0; count]),
         }
     }
 
@@ -144,7 +148,7 @@ impl Thermal {
 
     /// How soon a line that cools in `tau` seconds is no warmer than its cell any more, s: heat spreads through the cell, too.
     pub fn evens(&self, tau: f32) -> f32 {
-        let spread = self.conducts / self.holds * (std::f32::consts::PI / (2.0 * self.cell)).powi(2);
+        let spread = self.material.polymer.conducts / self.holds * (std::f32::consts::PI / (2.0 * self.cell)).powi(2);
         1.0 / (1.0 / tau + spread)
     }
 
@@ -216,7 +220,13 @@ impl Thermal {
         let i = self.index(p);
         let more = volume / self.cell.powi(3);
         let full = self.full[i];
-        self.temp[i] = if full + more > 0.0 { (self.temp[i] * full + temp * more) / (full + more) } else { self.temp[i] };
+        // Mixing keeps the heat, not the temperature.
+        if full <= 0.0 && more > 0.0 {
+            self.temp[i] = temp;
+        } else if more > 0.0 {
+            let m = &self.material;
+            self.temp[i] = m.temp_of((m.enthalpy(self.temp[i]) * full + m.enthalpy(temp) * more) / (full + more));
+        }
         // What is squeezed in beyond a full cell brings its heat, but the cell holds no more than it can.
         self.full[i] = (full + more).min(1.0);
         let (row, x) = (i / self.size[0], (i % self.size[0]) as u32);
@@ -289,9 +299,10 @@ impl Thermal {
     fn row(&self, row: usize, out: &mut [f32], wind: Wind, fades: &[f32]) -> f32 {
         let [nx, ny, nz] = self.size;
         let (slab, z, y) = (nx * ny, row / ny, row % ny);
-        let (conduct, lose) = (self.conducts / (self.holds * self.cell * self.cell), 1.0 / (self.holds * 1e3 * self.cell));
+        let conducts = self.material.polymer.conducts;
+        let (conduct, lose) = (conducts / (self.holds * self.cell * self.cell), 1.0 / (self.holds * 1e3 * self.cell));
         // Through half a cell of plastic and the contact.
-        let plate = lose / (0.5e-3 * self.cell / self.conducts + 1.0 / PLATE);
+        let plate = lose / (0.5e-3 * self.cell / conducts + 1.0 / PLATE);
         let deep = (wind.jet[2] - (z as f32 + 0.5) * self.cell).max(0.0);
         let [part, side, chamber] = wind.fans;
         let still = STILL + CHAMBER * chamber;
@@ -335,8 +346,12 @@ impl Thermal {
             } else {
                 loses += lose * still;
             }
-            let dt = self.dt / full.max(0.2);
-            let new = (temp + dt * (flows + loses * self.around.air_c + to * self.around.bed_c)) / (1.0 + dt * (loses + to));
+            // The flows are reckoned as if the cell were all melt; a colder one holds less, and so changes more.
+            let capacity = self.material.heat_at(temp);
+            let quicker = self.material.heat_capacity_j_gk / capacity;
+            let dt = self.dt / full.max(0.2) * quicker;
+            let reckoned = (temp + dt * (flows + loses * self.around.air_c + to * self.around.bed_c)) / (1.0 + dt * (loses + to));
+            let new = self.material.across(temp, reckoned, capacity);
             most = most.max((new - temp).abs() / self.dt);
             out[x] = new;
         }
@@ -345,18 +360,20 @@ impl Thermal {
 
     /// Crystals grow in what is warm, and warm it further.
     fn crystallise(&mut self, slab: usize, awake: &[bool]) {
-        let Some((material, have)) = &mut self.crystals else { return };
+        let Some(have) = &mut self.crystals else { return };
+        let material = &self.material;
         let Some(c) = material.polymer.crystals else { return };
-        let warms = c.most * c.heat_j_g / material.heat_capacity_j_gk;
         let dt = self.dt;
         let cells = self.temp.par_chunks_mut(slab).zip(have.par_chunks_mut(slab)).zip(self.full.par_chunks(slab)).zip(&mut self.stirs);
         cells.zip(awake).filter(|(_, awake)| **awake).for_each(|((((temp, have), full), stirs), _)| {
             for ((t, h), _) in temp.iter_mut().zip(have).zip(full).filter(|(_, f)| **f > 0.0) {
                 let new = c.grow(*h, *t, material.set_temp_c, dt);
-                *t += warms * (new - *h);
-                // As long as crystals grow, nothing rests.
-                *stirs = stirs.max((new - *h) / dt);
-                *h = new;
+                if new > *h {
+                    *t = material.warmed(*t, c.most * c.heat_j_g * (new - *h));
+                    // As long as crystals grow, nothing rests.
+                    *stirs = stirs.max((new - *h) / dt);
+                    *h = new;
+                }
             }
         });
     }
@@ -364,7 +381,7 @@ impl Thermal {
     /// Share of what can crystallise that has done so around a point.
     #[cfg(test)]
     fn crystal(&self, p: [f32; 3]) -> f32 {
-        self.crystals.as_ref().map_or(0.0, |(_, have)| have[self.index(p)])
+        self.crystals.as_ref().map_or(0.0, |have| have[self.index(p)])
     }
 }
 
@@ -385,9 +402,6 @@ pub(crate) struct Seam {
 
 impl Seam {
     const POINTS: usize = 17;
-    /// Nodes across the line, and in the plastic below.
-    const LINE: usize = 8;
-    const BELOW: usize = 40;
 
     /// `tau`: how fast the whole line cools, s.
     pub fn new(material: &MaterialProps, melt_c: f32, air_c: f32, height: f32, tau: f32) -> Self {
@@ -403,32 +417,15 @@ impl Seam {
     }
 }
 
-/// Follows a line of `melt_c` on plastic of `below_c` through its height until the seam has set.
+/// Follows a line of `melt_c` on plastic of `below_c` through its height ([`cooling::cool`]) and gives how well it welds. The
+/// line as a whole cools in `tau` seconds, which is taken off evenly across it: as a loss at its sides.
 fn weld(material: &MaterialProps, melt_c: f32, below_c: f32, air_c: f32, height: f32, tau: f32) -> f32 {
-    const N: usize = Seam::LINE + Seam::BELOW;
-    let dx = height / Seam::LINE as f32;
-    let spread = spreads(material);
-    let dt = 0.4 * dx * dx / spread;
-    let (move_on, loses) = (spread * dt / (dx * dx), dt / tau);
-    // From the top of the line down.
-    let mut t: [f32; N] = std::array::from_fn(|i| if i < Seam::LINE { melt_c } else { below_c });
-    let mut healed = 0.0;
-    for _ in 0..20_000 {
-        let seam = 0.5 * (t[Seam::LINE - 1] + t[Seam::LINE]);
-        if seam < material.set_temp_c + 5.0 {
-            break;
-        }
-        healed += dt * material.polymer.heals(seam, material.set_temp_c);
-        if healed >= 1.0 {
-            return 1.0;
-        }
-        let old = t;
-        for i in 0..N {
-            let (up, down) = (old[i.saturating_sub(1)], if i + 1 < N { old[i + 1] } else { below_c });
-            t[i] = old[i] + move_on * (up - 2.0 * old[i] + down) - if i < Seam::LINE { loses * (old[i] - air_c) } else { 0.0 };
-        }
-    }
-    healed.powf(0.25)
+    // Any width gives the same, as the loss at the sides is taken to match it.
+    let width = 2.0 * height;
+    // ρ·c·w/(2τ), with g/cm³ · J/(g·K) · mm as 10³ J/(m²·K).
+    let side_w = material.density_g_cm3 * material.heat_capacity_j_gk * width * 1e3 / (2.0 * tau);
+    let line = Fresh { film_c: [melt_c; FILM], below_c, height_mm: height, width_mm: width, air_c, top_w: 0.0, side_w, buried_s: f32::INFINITY };
+    cooling::cool(material, &line).bond
 }
 
 #[cfg(test)]
@@ -445,7 +442,11 @@ mod tests {
     }
 
     fn block(size: [usize; 3], temp: f32) -> Thermal {
-        let mut g = Thermal::new([0.0; 2], [size[0] as f32 - 1.0, size[1] as f32 - 1.0, size[2] as f32 - 1.0], 1.0, &PLA, COLD);
+        block_of(&PLA, size, temp)
+    }
+
+    fn block_of(material: &MaterialProps, size: [usize; 3], temp: f32) -> Thermal {
+        let mut g = Thermal::new([0.0; 2], [size[0] as f32 - 1.0, size[1] as f32 - 1.0, size[2] as f32 - 1.0], 1.0, material, COLD);
         for i in 0..size[0] * size[1] * size[2] {
             let p = [i % size[0], i / size[0] % size[1], i / size[0] / size[1]].map(|k| k as f32 + 0.5);
             g.add(p, 1.0, temp);
@@ -456,7 +457,9 @@ mod tests {
     #[test]
     fn a_half_space_cools_like_the_error_function() {
         // A tall block, insulated by its size, on a plate that is suddenly cold. The plate's contact is as a layer of its own.
-        let mut g = block([31, 31, 60], 100.0);
+        // With one heat capacity, for which the solution is known.
+        let even = MaterialProps { polymer: crate::polymer::Polymer { cold_heat: 1.0, ..PLA.polymer }, ..PLA };
+        let mut g = block_of(&even, [31, 31, 60], 100.0);
         g.around.air_c = 100.0;
         g.advance(200.0, [0.0, 0.0, 1e3], None, 100.0);
         let long = (4.0 * spreads(&PLA) * 200.0).sqrt();
@@ -483,6 +486,42 @@ mod tests {
         g.advance(10.0, [0.0; 3], None, 80.0);
         assert!((heat(&g) - before).abs() < 0.02 * 120.0, "{} of {before}", heat(&g));
         assert!(g.at([6.5, 6.5, 6.5]) < 150.0 && g.at([7.5, 6.5, 6.5]) > 82.0);
+    }
+
+    /// The heat in the grid against that at the softening temperature, J/g times cells.
+    fn content(g: &Thermal) -> f64 {
+        g.temp.iter().zip(&g.full).map(|(t, f)| f64::from(g.material.enthalpy(*t) * f)).sum()
+    }
+
+    #[test]
+    fn heat_is_kept_while_a_hot_block_melts_through_the_softening_range() {
+        for material in [PLA, ABS, PA] {
+            let cold = material.set_temp_c - 30.0;
+            let mut g = block_of(&material, [28, 28, 28], cold);
+            g.around = Around { bed_c: cold, air_c: cold, closed: false };
+            // No crystals: their heat is new.
+            g.crystals = None;
+            let hot: Vec<usize> = (0..216).map(|k| g.index([k % 6, k / 6 % 6, k / 36].map(|v| v as f32 + 11.5))).collect();
+            hot.iter().for_each(|i| g.temp[*i] = material.set_temp_c + 120.0);
+            let (before, base) = (content(&g), f64::from(material.enthalpy(cold)) * f64::from(28u32.pow(3)));
+            g.advance(30.0, [0.0; 3], None, cold);
+            let off = (content(&g) - before).abs() / (before - base);
+            // Cells around the block have crossed the softening range on the way up.
+            let beside = g.at([10.5, 14.5, 14.5]);
+            println!("set at {} °C: {:.4} % off, {beside:.1} °C beside the block", material.set_temp_c, 100.0 * off);
+            assert!(off < 0.005 && beside > material.set_temp_c - 20.0, "{off}, {beside}");
+        }
+    }
+
+    #[test]
+    fn melt_on_cold_plastic_mixes_by_its_heat() {
+        let mut g = Thermal::new([0.0; 2], [3.0; 3], 1.0, &ABS, COLD);
+        g.add([1.5; 3], 0.5, 25.0);
+        g.add([1.5; 3], 0.5, 245.0);
+        let mixed = g.at([1.5; 3]);
+        // The cold half holds less per kelvin, so the mix is warmer than half way.
+        assert!(mixed > 140.0 && mixed < 160.0, "{mixed}");
+        assert!((2.0 * ABS.enthalpy(mixed) - ABS.enthalpy(25.0) - ABS.enthalpy(245.0)).abs() < 0.01);
     }
 
     #[test]
