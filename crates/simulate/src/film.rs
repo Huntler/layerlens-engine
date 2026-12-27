@@ -476,9 +476,11 @@ impl Film {
                 self.rates[i][k] = t / self.eta[i][k];
                 self.rubs[i][k] = t.min(SLIPS) * self.rates[i][k];
             }
+            // The part feels no more than the melt can carry before it slips.
             let foot = stress(0.0);
-            force[0] += foot[0] * area;
-            force[1] += foot[1] * area;
+            let slips = (SLIPS / foot[0].hypot(foot[1]).max(1.0)).min(1.0) * area;
+            force[0] += foot[0] * slips;
+            force[1] += foot[1] * slips;
             force[2] += self.flows[i].pressure * area;
         }
         force
@@ -869,6 +871,33 @@ mod tests {
             }
             assert!((coarse.wide / fine.wide - 1.0).abs() < 0.05);
         }
+    }
+
+    #[test]
+    fn the_melt_slips_before_it_drags_the_part_away() {
+        // Ten times too much plastic on a cold plate, with walls beside the way: pressures as high as they get.
+        let curve = Curve::new(&PLA);
+        let face = Face { bore: 0.2, flat: 0.5, metal_c: 215.0 };
+        let mut film = Film::new(face, 0.05);
+        let ground = |c: [i32; 2]| Ground { top: if c[1].abs() > 4 { 0.25 } else { 0.0 }, temp: 30.0 };
+        film.start([0.0; 2], &ground);
+        let mut most = 0.0f32;
+        for k in 1..=100 {
+            let push = Push {
+                to: [k as f32 * 0.05, 0.0],
+                height: 0.2,
+                dt: 0.05 / 300.0,
+                speed: [300.0, 0.0],
+                volume: 0.82 * 0.05,
+                rings: &[[210.0, 1.0]],
+                deep: 10.0,
+            };
+            let feels = film.step(&push, &curve, &ground, &mut |_| ());
+            most = most.max(feels.force[0].hypot(feels.force[1]));
+        }
+        println!("up to {most:.2} N");
+        // One MPa on the window of 1.5 by 1.5 mm.
+        assert!(most > 0.1 && most < 2.5, "{most}");
     }
 
     #[test]
