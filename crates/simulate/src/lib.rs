@@ -13,6 +13,7 @@
 //! print with the same config always gives the same beads. Pure CPU, no wgpu.
 #![deny(missing_docs)]
 
+mod channel;
 mod collapse;
 pub mod config;
 mod film;
