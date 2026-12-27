@@ -10,6 +10,9 @@ const WLF: f32 = 51.6;
 const GLASS: f32 = 12.0;
 /// The glass gets soft over this range above its setting temperature, K (typical for amorphous plastics).
 const SOFTENS: f32 = 20.0;
+/// A seam takes so many times as long to heal as the viscosity alone says: 23 against 6 ms for a printed PLA at 190 °C (Lacambra-Andreu et
+/// al., Rheol. Acta 2022).
+const HEALS: f32 = 3.8;
 /// How fast plastic is sheared that the nozzle ploughs through, 1/s (0.1 mm at 50 mm/s, estimated).
 const PLOUGHED: f32 = 500.0;
 /// Relaxation: shares of the stress and how many times the reptation time each lasts. Four modes, as reptation gives
@@ -219,7 +222,7 @@ impl Polymer {
 
     /// Share of its strength a seam gains per second at this temperature, as `degree⁴`: nothing in the glass.
     pub(crate) fn heals(&self, temp: f32, set_c: f32) -> f32 {
-        if temp <= set_c { 0.0 } else { 1.0 / self.reptation_s(temp, set_c) }
+        if temp <= set_c { 0.0 } else { 1.0 / (HEALS * self.reptation_s(temp, set_c)) }
     }
 }
 

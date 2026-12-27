@@ -186,9 +186,9 @@ fn welds_depend_on_heat_and_time_as_measured() {
     };
     let found = [190, 210, 230].map(|nozzle| [0.3, 6.3, 10.8, 15.6, 20.5].map(|wait| weld(nozzle, wait)));
     found.iter().zip([190, 210, 230]).for_each(|(f, n)| println!("{n} °C: {f:.2?} after 3.2, 9.2, 13.7, 18.5 and 23.4 s"));
-    assert!((1..5).all(|t| found[0][t] < found[1][t] && found[1][t] < found[2][t]), "{found:?}");
+    assert!((0..5).all(|t| found[0][t] < found[1][t] && found[1][t] < found[2][t]), "{found:?}");
     assert!(found.iter().all(|f| f[0] > f[1] && f[0] - f[1] > 2.0 * (f[1] - f[4])), "{found:?}");
-    assert!(found.iter().all(|f| f[1..].iter().all(|f| *f < 1.0)), "{found:?}");
+    assert!(found.iter().flatten().all(|f| *f < 1.0), "{found:?}");
 }
 
 /// "3 exaggerated" has to show, or the wizard of LayerLens has nothing to offer to a printer with bad seams.

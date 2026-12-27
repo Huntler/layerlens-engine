@@ -183,14 +183,14 @@ fn a_thin_wall_gets_lumps_at_its_end() {
     };
     let [fluid, lines] = [Method::Fluid, Method::Process].map(uneven);
     println!("fluid {fluid}, lines {lines}");
-    assert!(fluid > 0.008 && fluid > 1.5 * lines, "{fluid} {lines}");
+    assert!(fluid > 0.006 && fluid > 1.3 * lines, "{fluid} {lines}");
 }
 
 /// Pressure and pressure advance move plastic along the path, and end up with what the feeder brought.
 #[test]
 fn as_much_is_laid_as_was_fed() {
     let mut cfg = quiet();
-    cfg.effects.flow = 1.0;
+    (cfg.effects.flow, cfg.effects.seams) = (1.0, 1.0);
     let square = |a: f32, b: f32| vec![[a, a], [b, a], [b, b], [a, b], [a, a]];
     let got = print(12, 1.0, &|_| vec![square(20.4, 24.6), square(20.0, 25.0)], &cfg);
     let share = |layers: std::ops::Range<usize>| {

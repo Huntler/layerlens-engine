@@ -100,8 +100,8 @@ fn heat_decides_how_far_a_loose_line_droops() {
     assert!(cool > 0.5 && hot > cool && still > 0.5, "{cool} {hot} {still}");
 }
 
-/// The nozzle, the chamber and the room of the config reach the sag of a bridge. A single strand swings by chance, so the mean of
-/// a few lengths and seeds counts. The nozzle matters far more than the air: a strand sags while it is hot.
+/// The nozzle of the config decides the sag of a bridge, the chamber and the room hardly do. A single strand swings by chance, so the median of
+/// a few lengths and seeds counts.
 #[test]
 fn the_temperatures_of_the_config_decide_how_deep_a_bridge_sags() {
     const SEEDS: u64 = 8;
@@ -111,14 +111,19 @@ fn the_temperatures_of_the_config_decide_how_deep_a_bridge_sags() {
         cfg.effects.warping = 0.0;
         assert!(cfg.set(path, value));
         let low = |paths: &Toolpaths, cfg: &SimConfig| 10.1 - run(paths, cfg).layer(50).iter().map(|b| b.b[2]).fold(f32::INFINITY, f32::min);
-        let sum: f32 = (1..=SEEDS).map(|seed| spans.iter().map(|p| low(p, &SimConfig { seed, ..cfg.clone() })).sum::<f32>()).sum();
-        sum / (spans.len() * SEEDS as usize) as f32
+        let mut lows: Vec<f32> = (1..=SEEDS).flat_map(|seed| spans.each_ref().map(|p| low(p, &SimConfig { seed, ..cfg.clone() }))).collect();
+        lows.sort_by(f32::total_cmp);
+        println!("{path} {value}: {lows:.2?}");
+        // Single ones come off the wall.
+        lows[lows.len() / 2]
     };
     let usual = sag("printer.ambient_c", 25.0);
     let (hot, cool) = (sag("printer.nozzle_c", 245.0), sag("printer.nozzle_c", 190.0));
     let (chamber, winter) = (sag("printer.chamber_c", 50.0), sag("printer.ambient_c", 0.0));
     println!("usual {usual}, 245 °C {hot}, 190 °C {cool}, chamber {chamber}, winter {winter}");
-    assert!(usual > 0.1 && usual < 1.0 && hot > usual && cool < usual && chamber > winter);
+    assert!(usual > 0.1 && usual < 1.0 && hot > 1.5 * usual && cool < 0.85 * usual);
+    // It sags in the moment when it is hot, whatever the room is like.
+    assert!((chamber - winter).abs() < 0.1 * usual.max(0.5));
 }
 
 /// A 40 mm slab on a 12 mm block without supports: its underside droops from the block, the block stands, and the

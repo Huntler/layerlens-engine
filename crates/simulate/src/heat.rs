@@ -17,9 +17,10 @@ use crate::melt::Melt;
 const CELL: f32 = 2.0;
 /// The bed's warmth fades over this height, mm (estimated).
 pub(crate) const BED_REACH: f32 = 10.0;
-/// Heat carried off by still air, and what a full fan adds, W/(m²·K) (typical values for FFF).
-const STILL: f32 = 10.0;
-const FAN: f32 = 40.0;
+/// Heat carried off by still air and by radiation, W/(m²·K) (fitted to measured PLA, arXiv:2305.04307), and what a full part fan adds
+/// (from the cooling of a line of PLA seen by an infrared camera, Herder et al., Smart Mater. Struct. 2026, 35, 065039).
+pub(crate) const STILL: f32 = 25.0;
+pub(crate) const FAN: f32 = 135.0;
 /// Speed at which a surface has its neutral gloss, mm/s (estimated).
 const NEUTRAL_SPEED: f32 = 120.0;
 /// How far in from its edge a layer still shrinks against the one it is fused to, mm (estimated).
@@ -248,9 +249,9 @@ mod tests {
 
     #[test]
     fn pla_cools_in_seconds() {
-        // Expected: about 3.6 s with the fan, 18 s without.
-        assert!((cooling_s(&PLA, 0.42, 0.2, 1.0) - 3.6).abs() < 0.2);
-        assert!((cooling_s(&PLA, 0.42, 0.2, 0.0) - 17.8).abs() < 0.5);
+        // Expected: about a second with the fan, 7 s without.
+        assert!((cooling_s(&PLA, 0.42, 0.2, 1.0) - 1.11).abs() < 0.05);
+        assert!((cooling_s(&PLA, 0.42, 0.2, 0.0) - 7.1).abs() < 0.2);
     }
 
     #[test]

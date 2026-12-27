@@ -241,7 +241,10 @@ impl Marks {
         let polymer = &material.polymer;
         self.healed += 0.5 * dt * (polymer.heals(was.seam, set) + polymer.heals(is.seam, set));
         let passed = self.relaxed.last().map_or(0.0, |r| r.0);
-        self.relaxed.push((passed + 0.5 * dt * (polymer.heals(was.mean, set) + polymer.heals(is.mean, set)), is.mean));
+        self.relaxed.push((
+            passed + 0.5 * dt * (1.0 / polymer.reptation_s(was.mean.max(set), set) + 1.0 / polymer.reptation_s(is.mean.max(set), set)),
+            is.mean,
+        ));
         if self.sets_s < f32::INFINITY {
             return;
         }
@@ -530,6 +533,38 @@ mod tests {
                 std::hint::black_box(cool(material, std::hint::black_box(line)));
             });
             println!("  {name}: {:.0} µs", start.elapsed().as_secs_f64() * 1e6 / f64::from(n));
+        }
+    }
+}
+
+#[cfg(test)]
+mod measured {
+    use super::*;
+    use crate::materials::ABS;
+
+    /// Temperature of the seam or of the mean at `t` s, between the points of the curve.
+    fn at(c: &Cooled, t: f32, seam: bool) -> f32 {
+        let v = |p: &(f32, f32, f32)| if seam { p.2 } else { p.1 };
+        let k = c.curve.iter().position(|p| p.0 >= t).unwrap_or(POINTS - 1).max(1);
+        let (a, b) = (&c.curve[k - 1], &c.curve[k]);
+        v(a) + (v(b) - v(a)) * ((t / a.0).ln() / (b.0 / a.0).ln()).clamp(0.0, 1.0)
+    }
+
+    /// Seppala and Migler, Additive Manufacturing 2016, 12, 71: a wall of ABS one line thick, seen from the side by an infrared
+    /// camera. Nozzle 230 °C, plate 110 °C, lines of 0.4 by 0.3 mm.
+    #[test]
+    fn a_wall_of_abs_cools_as_seen_by_the_camera() {
+        // The head that comes by stirs the air: more than the 25 W/(m²·K) of still air, fitted here.
+        let w = 60.0;
+        let line =
+            Fresh { film_c: [205.0; FILM], below_c: 91.0, height_mm: 0.3, width_mm: 0.4, air_c: 30.0, top_w: w, side_w: w, buried_s: f32::INFINITY };
+        let c = cool(&ABS, &line);
+        for (t, seam, own) in
+            [(0.1, 147.0, 187.0), (0.2, 141.0, 171.0), (0.5, 129.0, 141.0), (1.0, 117.0, 120.0), (2.0, 105.0, 105.0), (3.0, 98.0, 98.0)]
+        {
+            let (s, l) = (at(&c, t, true), at(&c, t, false));
+            println!("{t} s: seam {s:.0} °C ({seam}), line {l:.0} °C ({own})");
+            assert!((s - seam).abs() < 13.0 && (l - own).abs() < 13.0, "after {t} s: {s} and {l}");
         }
     }
 }

@@ -9,6 +9,7 @@ use layerlens_toolpath::MachineState;
 use rayon::prelude::*;
 
 use crate::cooling::{self, FILM, Fresh};
+use crate::heat::{FAN, STILL};
 use crate::materials::MaterialProps;
 use crate::nozzle::spreads;
 
@@ -21,10 +22,6 @@ const SAFE: f32 = 0.85;
 const EMPTY: f32 = 0.05;
 /// A slab rests once nothing in it changes faster than this, K/s.
 const QUIET: f32 = 5e-4;
-/// Heat a face loses to still air, with what it radiates (typical for FFF), and what the part fan adds right below the nozzle,
-/// W/(m²·K): a jet of 5 m/s and 10 mm that hits a plate has a Nusselt number of about 35 (estimated).
-const STILL: f32 = 10.0;
-const FAN: f32 = 90.0;
 /// How far the part fan's air reaches along the part and down its sides, mm (estimated).
 const JET: f32 = 18.0;
 const DOWN: f32 = 12.0;
