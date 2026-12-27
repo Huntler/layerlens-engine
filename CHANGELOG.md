@@ -14,6 +14,11 @@ First release candidate, used by [LayerLens](https://github.com/Huntler/LayerLen
 - Search for better slicer settings and supports, by slicing, simulating and inspecting.
 - `SceneView` widget for egui.
 
+### Licence
+
+- From this version on CC BY-NC-SA 4.0: non-commercial use, and changed versions under the same licence. Earlier commits were
+  MIT OR Apache-2.0.
+
 ### Known limits
 
 - The simulation constants are estimates ([CONSTANTS.md](CONSTANTS.md)); the print that would measure them

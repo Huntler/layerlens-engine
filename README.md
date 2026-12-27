@@ -3,7 +3,7 @@
 Simulates multi-material 3D prints and renders them photo-realistically. The engine voxelises the deposited plastic and
 path-traces it on the GPU (wgpu: Metal, Vulkan, DX12) with layer lines, top-surface toolpaths, seams, colour layering and
 filament translucency. It has no windows, dialogs or file formats of its own: applications embed it, for example
-[LayerLens](../LayerLens), the G-code viewer.
+[LayerLens](https://github.com/Huntler/LayerLens), the G-code viewer.
 
 ```
 G-code ──▶ layerlens-gcode ──▶ Toolpaths ──▶ layerlens-voxel ──▶ Volume ──▶ layerlens-render ──▶ image / widget
@@ -48,6 +48,35 @@ Library example: `cargo run --release -p layerlens-render --example render_file 
 
 Not done: `.bgcode`, silk anisotropy, bridge droop, rounded top edges.
 
+## Tests
+
+```sh
+cargo test --release --workspace
+fuzz/run.sh                                  # fuzz the readers; needs nightly Rust and cargo-fuzz
+LAYERLENS_UPDATE_SNAPSHOTS=1 cargo test --release -p layerlens-render --test snapshots   # after an intended change of the look
+```
+
 ## Licence
 
-MIT OR Apache-2.0. Font: SIL OFL 1.1 (see NOTICE).
+[CC BY-NC-SA 4.0](LICENSE): you may use, change and share the engine for non-commercial purposes if you name the authors.
+Forks and other changed versions that you share must use the same licence. The font and the filament data keep their own licences, see
+[NOTICE](NOTICE).
+
+## How the simulation works
+
+The simulation follows the G-code move by move: firmware planner, vibration, nozzle pressure, the laid line, heat, plastic in the
+air, and stress. The [LayerLens README](https://github.com/Huntler/LayerLens#how-the-simulation-works) explains the models and
+their equations. In `crates/simulate/src`:
+
+| Step | Files |
+|---|---|
+| Motion and vibration | `plan.rs`, `ringing.rs`, `profiles.rs` |
+| Material: viscosity, stiffness, crystals, welding | `polymer.rs`, `materials.rs` |
+| Nozzle pressure and flow | `nozzle.rs`, `flow.rs` |
+| The laid line, move by move | `process.rs` |
+| Heat in the whole part | `thermal.rs` |
+| Plastic in the air | `collapse.rs`, `strand.rs`, `ground.rs`, `strings.rs`, `surface.rs` |
+| Stress, warping, cracks, knocked-over parts | `stress.rs`, `trouble.rs`, `lean.rs` |
+
+[CONSTANTS.md](CONSTANTS.md) lists every constant and marks the estimated ones. [CALIBRATION.md](CALIBRATION.md) describes a
+print to measure them with.
