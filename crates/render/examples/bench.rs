@@ -21,9 +21,16 @@ const SIDE: u32 = 1440;
 /// Toolpaths, filaments, voxel size and scene.
 type Print = (gcode::Toolpaths, Vec<optics::Filament>, voxel::Resolution, render::Setting);
 
+/// The large multicolour print. Its licence does not allow to share it, so the repository has no copy.
+const FOX: &str = "multi-color-big.gcode.3mf";
+
+fn demo(file: &str) -> String {
+    format!("{}/../../demo_assets/{file}", env!("CARGO_MANIFEST_DIR"))
+}
+
 /// LayerLens: a sliced file in the studio.
 fn sliced(file: &str) -> Print {
-    let path = format!("{}/../../demo_assets/{file}", env!("CARGO_MANIFEST_DIR"));
+    let path = demo(file);
     let paths = gcode::read_path(path, &Default::default(), &(), &gcode::Cancel::new()).expect("read");
     let lib = optics::Library::builtin();
     let filaments = paths.tools.iter().map(|t| lib.resolve(t.color.unwrap_or([240, 240, 240]), None)).collect();
@@ -121,12 +128,13 @@ fn main() {
         ("layerlens-cube", &|| sliced("cube-simple.gcode.3mf"), None),
         ("layerlens-cube-grazing", &|| sliced("cube-simple.gcode.3mf"), cam(0.6, 0.12, 5.0)),
         ("layerlens-cube-corner", &|| sliced("cube-simple.gcode.3mf"), cam(0.785, 0.5, 5.0)),
-        ("layerlens-fox", &|| sliced("multi-color-big.gcode.3mf"), None),
-        ("layerlens-fox-close", &|| sliced("multi-color-big.gcode.3mf"), Some(render::Camera { zoom: 5.0, ..close })),
+        ("layerlens-fox", &|| sliced(FOX), None),
+        ("layerlens-fox-close", &|| sliced(FOX), Some(render::Camera { zoom: 5.0, ..close })),
         ("reliefmark-default", &bookmark, None),
         ("reliefmark-close", &bookmark, Some(close)),
     ];
-    for (name, print, camera) in cases.into_iter().filter(|c| c.0.contains(filter)) {
+    let fox = std::path::Path::new(&demo(FOX)).exists();
+    for (name, print, camera) in cases.into_iter().filter(|c| c.0.contains(filter) && (fox || !c.0.contains("fox"))) {
         let (paths, filaments, resolution, setting) = print();
         let volume = voxel::build(&paths, resolution, &render::budget(&device), &(), &gcode::Cancel::new()).expect("voxels");
         let hero = render::Camera::hero_for(&setting.def);

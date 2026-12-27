@@ -8,6 +8,9 @@ Bundled font (SIL Open Font License 1.1, see crates/render/assets/):
 crates/render/assets/ holds the variable font and the static weight 400 instance generated from it with fontTools, which
 the book scene embeds.
 
+demo_assets/benchy-medium.gcode.3mf is G-code sliced from 3DBenchy by Creative Tools (https://www.3dbenchy.com), in the public domain
+under CC0 1.0.
+
 Prusament filament data (colours, transmission distances) comes from the OpenPrintTag material database,
 https://github.com/OpenPrintTag/openprinttag-database, Copyright 2025 PRUSA RESEARCH A.S., MIT License:
 

@@ -9,3 +9,5 @@ fuzz/corpus/
 /DECISIONS.md
 /TODO.md
 /IMPROVEMENTS.md
+# A model whose licence does not allow to share it; tests that use it skip without it
+/demo_assets/multi-color-big.gcode.3mf

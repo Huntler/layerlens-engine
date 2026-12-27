@@ -36,6 +36,11 @@ fn main() {
     let cases: [(&str, &str); 3] = [("benchy", "benchy-medium.gcode.3mf"), ("fox", "multi-color-big.gcode.3mf"), ("cube", "cube-simple.gcode.3mf")];
     for (name, file) in cases.into_iter().filter(|c| c.0.contains(filter)) {
         let path = format!("{}/../../demo_assets/{file}", env!("CARGO_MANIFEST_DIR"));
+        // The fox may not be shared, so the repository has no copy.
+        if !std::path::Path::new(&path).exists() {
+            println!("skipping {name}: no {file}");
+            continue;
+        }
         let (t_parse, paths) = timed(|| gcode::read_path(&path, &Default::default(), &(), &gcode::Cancel::new()).expect("read"));
         let (t_voxel, volume) =
             timed(|| voxel::build(&paths, voxel::Resolution::Standard, &render::budget(&device), &(), &gcode::Cancel::new()).expect("voxels"));
