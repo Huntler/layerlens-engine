@@ -134,13 +134,13 @@ impl F8 {
         (whole, F8(rest))
     }
 
-    /// Logarithm to the base of 2 of positive numbers, to 1e-4: a viscosity needs no more, and is needed often.
+    /// Logarithm to the base of 2 of positive numbers, to 1.2e-4: a viscosity needs no more, and is needed often.
     #[inline(always)]
     pub fn log(self) -> F8 {
         map(self, |x| {
             let bits = x.to_bits();
             let m = f32::from_bits(bits & 0x007f_ffff | 0x3f80_0000);
-            let part = -2.741_793_9 + m * (2.821_202_6 + m * (-1.469_956_8 + m * (0.447_179_55 - m * 0.056_570_85)));
+            let part = -3.519_825_5 + m * (4.086_372_4 + m * (-2.134_124 + m * (0.649_706_96 - m * 0.082_129_93)));
             (bits >> 23) as i32 as f32 - 126.0 + part
         })
     }
@@ -225,5 +225,21 @@ impl Neg for F8 {
     #[inline(always)]
     fn neg(self) -> F8 {
         map(self, |a| -a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn powers_and_logarithms_are_near_enough() {
+        for k in 0..2000 {
+            let x = -100.0 + 0.1 * k as f32;
+            let [plain, wide] = [F8::all(x).power(), fast(|| F8::all(x).power())];
+            assert_eq!(plain.0, wide.0, "{x}");
+            assert!((f64::from(plain.0[3]) / 2f64.powf(f64::from(x)) - 1.0).abs() < 2e-5, "{x}: {}", plain.0[3]);
+            assert!((plain.log().0[5] - x).abs() < 2e-4, "{x}: {}", plain.log().0[5]);
+        }
     }
 }
