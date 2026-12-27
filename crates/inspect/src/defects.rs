@@ -13,6 +13,9 @@ use crate::{Finding, Kind, Severity};
 const CELL: f32 = 2.5;
 /// How far a line is looked for from where it was planned, mm.
 const AWAY: f32 = 1.2;
+/// Lines of a closed surface run into each other while they are hot, and one has what another lacks: how much plastic there is counts over
+/// patches of three cells of this size, mm (about nine lines).
+const PATCH: f32 = 1.5;
 /// Shorter pieces say nothing about a line's cross-section, mm.
 const SHORT: f32 = 0.05;
 /// Most findings of one kind.
@@ -82,7 +85,9 @@ pub fn find(print: &BeadPrint, plan: &Bvh, cancel: &Cancel) -> Option<Found> {
                 return Vec::new();
             }
             let first = print.layer_starts[l];
-            print.layer(l).iter().zip(first..).filter_map(|(b, i)| flaw(&grown(b, shrunk), i, print.layers[l], plan)).collect()
+            let beads: Vec<Bead> = print.layer(l).iter().map(|b| grown(b, shrunk)).collect();
+            let surface = Surface::of(&beads, print.layers[l], plan);
+            beads.iter().zip(first..).filter_map(|(b, i)| flaw(b, i, print.layers[l], plan, &surface)).collect()
         })
         .collect();
     if cancel.is_cancelled() {
@@ -281,7 +286,37 @@ pub(crate) fn planned(b: &Bead, [top, height]: [f32; 2], plan: &Bvh) -> Option<(
     best.map(|(q, away, _)| (q, away, seam))
 }
 
-fn flaw(b: &Bead, bead: u32, layer: [f32; 2], plan: &Bvh) -> Option<Flaw> {
+/// The plastic laid and planned in the closed surfaces of a layer, mm³, by cells of [`PATCH`].
+struct Surface(BTreeMap<(u8, [i32; 2]), [f32; 2]>);
+
+impl Surface {
+    fn cell(b: &Bead) -> [i32; 2] {
+        [0, 1].map(|k| (0.5 * (b.a[k] + b.b[k]) / PATCH).floor() as i32)
+    }
+
+    fn of(beads: &[Bead], layer: [f32; 2], plan: &Bvh) -> Self {
+        let mut cells: BTreeMap<_, [f32; 2]> = BTreeMap::new();
+        let closed = |b: &&Bead| matches!(Feature::from_id(b.feature), Feature::Top | Feature::Bottom) && b.flags & (STRING | FALLEN) == 0;
+        for b in beads.iter().filter(closed) {
+            let Some((was, ..)) = planned(b, layer, plan) else { continue };
+            let length = axis(b).1;
+            let sum = cells.entry((b.feature, Self::cell(b))).or_default();
+            sum[0] += area(b) * length;
+            sum[1] += area(&was) * length;
+        }
+        Self(cells)
+    }
+
+    /// How much too much there is around a bead, as a share. `None` where there is no closed surface.
+    fn flow(&self, b: &Bead) -> Option<f32> {
+        let c = Self::cell(b);
+        let around = (0..9).filter_map(|k| self.0.get(&(b.feature, [c[0] + k % 3 - 1, c[1] + k / 3 - 1])));
+        let [laid, planned] = around.fold([0.0; 2], |s, v| [s[0] + v[0], s[1] + v[1]]);
+        (planned > 0.0).then(|| laid / planned - 1.0)
+    }
+}
+
+fn flaw(b: &Bead, bead: u32, layer: [f32; 2], plan: &Bvh, surface: &Surface) -> Option<Flaw> {
     let feature = Feature::from_id(b.feature);
     let (at, length, across) = axis(b);
     let make = |kind, value, facing| Some(Flaw { kind, value, bead, layer: b.layer.into(), at, length, facing });
@@ -301,7 +336,7 @@ fn flaw(b: &Bead, bead: u32, layer: [f32; 2], plan: &Bvh) -> Option<Flaw> {
     }
     let (was, away, seam) = planned(b, layer, plan)?;
     let up = at[2] - 0.5 * (was.a[2] + was.b[2]);
-    let flow = area(b) / area(&was).max(1e-6) - 1.0;
+    let flow = surface.flow(b).unwrap_or_else(|| area(b) / area(&was).max(1e-6) - 1.0);
     // Free filament is round.
     let hangs = feature == Feature::Bridge || is_round(b) && was.width[0] > 1.2 * was.height[0];
     let is_top = matches!(feature, Feature::Top | Feature::Ironing);
