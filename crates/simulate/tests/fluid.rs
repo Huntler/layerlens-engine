@@ -200,3 +200,35 @@ fn as_much_is_laid_as_was_fed() {
     println!("{:.3} of it in the first layers, {:.3} in the last", share(1..5), share(8..12));
     assert!((share(1..5) - 1.0).abs() < 0.04 && (share(8..12) - 1.0).abs() < 0.04);
 }
+
+/// A block in walls, its lines laid as one path to and fro, crosswise from layer to layer, with a tenth too much filament: what the nozzle
+/// ploughs up must be taken from the lines that lose it, also when plastic can fall and the beads get other numbers.
+#[test]
+fn a_crowded_block_neither_grows_nor_makes_plastic() {
+    let mut cfg = quiet();
+    (cfg.effects.collapse, cfg.effects.curling) = (1.0, 1.0);
+    const FAR: f32 = 26.0;
+    let paths = |l: usize| {
+        let lines = ((FAR - 20.0) / APART) as usize - 1;
+        let fill: Vec<[f32; 2]> = (0..lines)
+            .flat_map(|i| {
+                let c = 20.0 + (i as f32 + 1.0) * APART;
+                let ends = if i % 2 == 0 { [20.0 + APART, FAR - APART] } else { [FAR - APART, 20.0 + APART] };
+                ends.map(|e| if l.is_multiple_of(2) { [e, c] } else { [c, e] })
+            })
+            .collect();
+        vec![vec![[20.0, 20.0], [FAR, 20.0], [FAR, FAR], [20.0, FAR], [20.0, 20.0]], fill]
+    };
+    let got = print(4, 1.1, &paths, &cfg);
+    let long = |p: &Vec<[f32; 2]>| p.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum::<f32>();
+    let fed: f32 = paths(1).iter().map(long).sum();
+    for l in 0..4 {
+        let share = volume(got.layer(l)) / (1.1 * AREA * fed);
+        let most = |of: &dyn Fn(&Bead) -> f32| got.layer(l).iter().map(of).fold(0.0, f32::max);
+        let (wide, high, up) = (most(&|b| b.width[1]), most(&|b| b.height[1]), most(&top));
+        println!("layer {l}: {share:.3} of the filament, up to {wide:.2} wide and {high:.2} high, top {up:.2}");
+        assert!((share - 1.0).abs() < 0.015, "layer {l}: {share}");
+        assert!(wide < 1.35 && high < 0.6 && up < 0.2 * (l + 1) as f32 + 0.4, "layer {l}: {wide} {high} {up}");
+        assert!(got.layer(l).iter().all(|b| b.width[1] > 0.0 && b.height[1] > 0.0));
+    }
+}

@@ -11,6 +11,7 @@ const SIDE: i32 = 64;
 struct Tile {
     top: Vec<f32>,
     time: Vec<f32>,
+    owner: Vec<u32>,
 }
 
 /// The map.
@@ -31,11 +32,21 @@ impl Land {
         self.tiles.get(&tile).map_or((f32::NEG_INFINITY, f32::NEG_INFINITY), |t| (t.top[i], t.time[i]))
     }
 
-    pub fn set(&mut self, cell: [i32; 2], top: f32, time: f32) {
+    /// The piece of a line that lies on top there ([`Trail`](super::trail::Trail) numbers them), 0 for none.
+    pub fn owner(&self, cell: [i32; 2]) -> u32 {
+        let (tile, i) = Self::place(cell);
+        self.tiles.get(&tile).map_or(0, |t| t.owner[i])
+    }
+
+    pub fn set(&mut self, cell: [i32; 2], top: f32, time: f32, owner: u32) {
         let (tile, i) = Self::place(cell);
         let count = (SIDE * SIDE) as usize;
-        let t = self.tiles.entry(tile).or_insert_with(|| Tile { top: vec![f32::NEG_INFINITY; count], time: vec![f32::NEG_INFINITY; count] });
-        (t.top[i], t.time[i]) = (top, time);
+        let t = self.tiles.entry(tile).or_insert_with(|| Tile {
+            top: vec![f32::NEG_INFINITY; count],
+            time: vec![f32::NEG_INFINITY; count],
+            owner: vec![0; count],
+        });
+        (t.top[i], t.time[i], t.owner[i]) = (top, time, owner);
     }
 
     /// Changes the top of every cell that has one: `each` gets its middle, given cells of `size` mm, and what is there.
@@ -58,7 +69,7 @@ mod tests {
         let mut land = Land::default();
         for (k, cell) in [[0, 0], [-1, -1], [-64, 63], [64, -65]].into_iter().enumerate() {
             assert_eq!(land.at(cell).0, f32::NEG_INFINITY);
-            land.set(cell, k as f32, 1.0);
+            land.set(cell, k as f32, 1.0, 1);
         }
         assert_eq!([[0, 0], [-1, -1], [-64, 63], [64, -65]].map(|c| land.at(c).0), [0.0, 1.0, 2.0, 3.0]);
         assert_eq!(land.at([1, 0]).0, f32::NEG_INFINITY);

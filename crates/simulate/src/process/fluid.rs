@@ -27,6 +27,13 @@ const FLOOR: f32 = 0.3;
 const EVENS: f32 = 6.0;
 /// A test line that long says what pressure a printer is tuned for, in bores.
 const TESTS: f32 = 8.0;
+/// So many times as wide as planned a line gets at most. At a sharp turn all that was pushed out of it is nearest to one point: it goes on
+/// along the line instead.
+const WIDEST: f32 = 2.5;
+/// Over this length what a cross-section has too much is taken off the next ones, mm.
+const EVENLY: f32 = 1.0;
+/// At least this share of a line stays when the nozzle ploughs through it: the trace is still there.
+const LEAST: f32 = 0.05;
 /// A cross-section is taken once the nozzle is this much further than its face reaches, mm.
 const BEHIND: f32 = 0.35;
 
@@ -54,6 +61,8 @@ struct Pending {
     ends: [f32; 2],
     /// Height of the line as planned, and of what it lies on, mm.
     high: f32,
+    /// Widest it can be, mm.
+    widest: f32,
     foot: f32,
     dir: [f32; 2],
     soft: f32,
@@ -86,6 +95,15 @@ pub(super) struct Flowing {
     plane: f32,
     grows: f32,
     left: Vec<Left>,
+    /// How far the melt pushes the nozzle up, mm.
+    lift: f32,
+    /// Number of the first piece of a line of this layer, what the nozzle has taken from pieces since, mm³, and per bead of the layer the
+    /// part of the paths it stands for, in pieces.
+    layer: u32,
+    taken: HashMap<u32, f32>,
+    whose: Vec<Whose>,
+    /// Plastic that is still to be taken off the lines that follow, mm³.
+    owes: f32,
 }
 
 impl Flowing {
@@ -108,6 +126,11 @@ impl Flowing {
             plane: 0.0,
             grows: 0.0,
             left: Vec::new(),
+            lift: 0.0,
+            layer: 0,
+            taken: HashMap::new(),
+            whose: Vec::new(),
+            owes: 0.0,
         }
     }
 
@@ -171,29 +194,51 @@ impl Flowing {
             } else {
                 (l.ground + cold + self.grows, l.room, (l.thick - l.room).max(0.0) / grown)
             };
-            self.land.set(l.cell, top, time);
             let area = cell * cell;
             let at = self.film.middle(l.cell);
-            self.trail.count(&trail::Laid { at, volume: (cold - l.dug) * area, room, above: above * area, temps: l.temps });
+            // What the nozzle ploughs up of a line of this layer belongs to the new line from now on. The layers below are done.
+            let had = self.land.owner(l.cell);
+            let mut volume = cold * area;
+            if l.dug > 0.0 && had >= self.layer {
+                *self.taken.entry(had).or_default() += l.dug * area;
+            } else {
+                volume -= l.dug * area;
+            }
+            let owner = self.trail.count(&trail::Laid { at, volume, room, above: above * area, temps: l.temps });
+            self.land.set(l.cell, top, time, owner);
         }
     }
 
     /// The cross-sections of a line that the nozzle has left.
     fn looks(&mut self, p: &Pending, material: &MaterialProps, last: bool) -> Vec<Look> {
         let mut looks: Vec<Look> = Vec::with_capacity(p.marks.len());
-        for m in &p.marks {
-            let c = self.trail.section(m.s);
+        let long = (p.plain.b[0] - p.plain.a[0]).hypot(p.plain.b[1] - p.plain.a[1]);
+        for (k, m) in p.marks.iter().enumerate() {
+            let mut c = self.trail.section(m.s);
+            // What there is too much at one place is missing at the next: nothing comes from nowhere.
+            c.area = (c.area - self.owes / EVENLY).max(0.0);
             let grown = if c.area > 0.0 { material.swollen(c.temps.iter().sum::<f32>() / LAYERS as f32) } else { 1.0 };
             let room = if c.area > 0.0 { c.room.max(0.2 * p.high) } else { p.high };
             let thick = room / grown.max(1.0);
             let least = 0.5 * p.plain.width[0];
-            let rise = c.area * c.above / (c.area * (1.0 - c.above) / thick + ROUND * thick).max(least);
+            // Surface tension lets a ridge of melt stand no higher than a half round.
+            let ridge = c.area * c.above.clamp(0.0, 1.0);
+            let rise = (ridge / ((c.area - ridge) / thick + ROUND * thick).max(least)).min((ridge * std::f32::consts::FRAC_2_PI).sqrt());
             let top = m.plane - (room - thick) + rise + m.grows;
             // On the plate it lies down to the plate: only its width says how near the nozzle was.
             let height = if p.foot <= 0.0 { top - p.foot } else { thick + rise };
-            let wide = (c.area / height + ROUND * height).max(1.01 * ROUND * height);
+            let wide = (c.area / height + ROUND * height).clamp(1.01 * ROUND * height, p.widest.max(height));
             let off = [m.off[0] - p.dir[1] * c.aside, m.off[1] + p.dir[0] * c.aside];
-            looks.push(Look { f: m.f, off, pull: m.pull, top, width: wide, height });
+            let look = Look { f: m.f, off, pull: m.pull, top, width: wide, height };
+            if k > 0 {
+                let from = self.last.filter(|_| p.on && k == 1).unwrap_or(looks[k - 1]);
+                // Pushed aside at a turn, a bead is longer than its piece of the way.
+                let way = (m.f - p.marks[k - 1].f) * long;
+                let far = [0, 1].map(|i| p.dir[i] * way + look.off[i] - from.off[i]);
+                let beads = 0.5 * (from.area() + look.area()) * far[0].hypot(far[1]);
+                self.owes += beads - self.trail.volume([p.marks[k - 1].s, m.s]);
+            }
+            looks.push(look);
         }
         if let Some(before) = self.last.filter(|_| p.on) {
             looks[0] = Look { f: 0.0, ..before };
@@ -214,6 +259,18 @@ impl Flowing {
         let far = if end == 0 { -1.0 } else { 1.0 } * far.clamp(-BULGES * w, BULGES * w);
         look.off = [look.off[0] + dir[0] * far, look.off[1] + dir[1] * far];
     }
+}
+
+/// Which part of the paths a bead stands for, in pieces, and its share of that.
+struct Whose {
+    id: usize,
+    way: [f32; 2],
+    share: f32,
+}
+
+/// Cross-section of a bead at an end, mm².
+fn area_of(b: &Bead, k: usize) -> f32 {
+    (b.width[k] - ROUND * b.height[k]) * b.height[k]
 }
 
 /// A line that is being laid.
@@ -261,7 +318,7 @@ impl State<'_> {
         }
         let from = if m > 0 { job.motion.moves[m - 1].to } else { job.motion.start };
         let along = |q: [f32; 2]| ((q[0] - from[0]) * p.dir[0] + (q[1] - from[1]) * p.dir[1]).clamp(0.0, p.len);
-        let per_mm = if p.len > 0.0 { mv.e.max(0.0) / p.len * super::FILAMENT } else { 0.0 };
+        let per_mm = if p.len > 0.0 { mv.e.max(0.0) / p.len * super::FILAMENT * job.cfg.printer.feeds } else { 0.0 };
         let way = Way {
             segment,
             p,
@@ -319,6 +376,7 @@ impl State<'_> {
             by: m,
             ends: way.ends,
             high: h,
+            widest: WIDEST * w.max(way.area / h + ROUND * h),
             foot: segment.z_top - h,
             dir,
             soft,
@@ -414,7 +472,14 @@ impl State<'_> {
             (s, force, warms) = self.flow_piece(way, &piece, material, hot, curl.grows);
 
             let pull = if pulled { self.pulled(looks, xy, dir, [way.top, w, h, ds], time, hot, [room.held, soft], plan) } else { 0.0 };
-            marks.push(Mark { f: fb, s, off, pull: [-dir[1] * pull, dir[0] * pull], plane: piece.plane, grows: curl.grows });
+            marks.push(Mark {
+                f: fb,
+                s,
+                off,
+                pull: [-dir[1] * pull, dir[0] * pull],
+                plane: self.flowing.as_ref().map_or(piece.plane, |f| f.plane),
+                grows: curl.grows,
+            });
             // Friction and the metal make the melt warmer than it came out.
             let warm = Hot { melt_c: hot.melt_c + warms / (volume.max(1e-6) * material.density_g_cm3 * material.heat_capacity_j_gk * 1e-3), ..*hot };
             let below = self.warmth([xy[0], xy[1], way.top - h], way.layer, time, volume, times[1] - times[0], &warm);
@@ -486,14 +551,16 @@ impl State<'_> {
         let volume = piece.volume * material.swollen(hot.melt_c) / count;
         let dir = if far > MIN_LEN { [d[0] / far, d[1] / far] } else { way.dir };
         let (mut force, mut warms) = (0.0, 0.0);
-        (f.plane, f.grows) = (piece.plane, grows);
+        f.grows = grows;
+        let soft = 1.0 / self.job.cfg.printer.z_stiffness_n_mm;
         for k in 1..=count as usize {
             let share = k as f32 / count;
             let to = [f.at[0] + d[0] * share, f.at[1] + d[1] * share];
             let time = (way.p.t0 + f64::from(piece.times[0] + (k as f32 - 0.5) * dt)) as f32;
+            f.plane = piece.plane + f.lift;
             let push = Push {
                 to,
-                height: piece.plane,
+                height: f.plane,
                 dt,
                 speed: [d[0] / count / dt, d[1] / count / dt],
                 volume,
@@ -506,6 +573,7 @@ impl State<'_> {
             f.trail.go(far / count, to, dir);
             f.absorb(material, way.segment.height, time);
             f.gap += (feels.pressure - f.gap) / EVENS;
+            f.lift += ((feels.force[2] * soft).clamp(0.0, way.segment.height) - f.lift) / EVENS;
             force += (feels.force[0] * dir[0] + feels.force[1] * dir[1]) / count;
             warms += feels.warms;
             self.tip.stored += feels.stuck / material.swollen(hot.melt_c);
@@ -545,15 +613,19 @@ impl State<'_> {
             let Some(p) = f.pending.pop_front() else { break };
             let last = all && f.pending.is_empty();
             let tool = self.job.motion.states.get(self.job.motion.moves[p.by].state as usize).map_or(0, |s| s.tool as usize);
+            let base = f.trail.number(0.0) as f32;
+            let ways = p.marks.first().zip(p.marks.last()).map_or([base; 2], |(a, b)| [a.s, b.s].map(|s| base + s / trail::PIECE));
             let looks = f.looks(&p, self.job.materials.get(tool).unwrap_or(&crate::materials::GENERIC), last);
-            self.beads_of(&p, &looks);
+            self.beads_of(&p, &looks, ways);
         }
     }
 
     /// Cuts a line into beads.
-    fn beads_of(&mut self, p: &Pending, looks: &[Look]) {
+    fn beads_of(&mut self, p: &Pending, looks: &[Look], ways: [f32; 2]) {
         let (plan, start) = (&self.job.plan[p.by], self.beads.len());
+        let mut whose = Vec::new();
         cut(&p.plain, looks, &mut self.beads, |a, b| {
+            whose.push([a.f, b.f].map(|f| mix(ways[0], ways[1], f)));
             let t = plan.time_at(mix(p.ends[0], p.ends[1], 0.5 * (a.f + b.f)));
             self.pulls.push([a.pull, b.pull]);
             self.laid.push(Laid { time: (plan.t0 + f64::from(t)) as f32, speed: plan.speed_at(t), by: p.by as u32, bond: p.bond });
@@ -561,11 +633,68 @@ impl State<'_> {
             self.sinks.push(p.sinks);
             self.strain.push(p.strain);
         });
+        if let Some(f) = &mut self.flowing {
+            f.whose.extend((start..).zip(whose).map(|(id, way)| Whose { id, way, share: 1.0 }));
+        }
         for id in start..self.beads.len() {
             let slow = (NEUTRAL_SPEED / self.laid[id - self.first].speed.max(10.0)).log2();
             self.beads[id].gloss = (128.0 * (1.0 + self.job.cfg.effects.gloss * (p.shines + 0.12 * slow)).clamp(0.3, 1.99)) as u8;
             self.map.put(id as u32, &self.beads);
         }
+    }
+
+    /// A layer is done: what the nozzle has ploughed up of its lines is taken off them, first what stands above the layer.
+    pub(super) fn give_back(&mut self, high: f32) {
+        let Some(f) = &mut self.flowing else { return };
+        let whose = std::mem::take(&mut f.whose);
+        let taken = std::mem::take(&mut f.taken);
+        // The next path begins behind these pieces.
+        f.layer = f.trail.number(f32::MAX) + 1;
+        let mut changed = Vec::new();
+        for Whose { id, way: [from, to], share } in whose {
+            let lost: f32 = share
+                * (from as u32..=to as u32)
+                    .filter_map(|k| taken.get(&k).map(|v| v * ((to.min(k as f32 + 1.0) - from.max(k as f32)).clamp(0.0, 1.0))))
+                    .sum::<f32>();
+            let Some(b) = self.beads.get_mut(id).filter(|_| lost > 0.0) else { continue };
+            let volume = 0.5 * (area_of(b, 0) + area_of(b, 1)) * (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
+            let stays = (1.0 - lost / volume.max(1e-9)).max(LEAST);
+            f.owes += (lost - (1.0 - stays) * volume).max(0.0);
+            for k in 0..2 {
+                let (w, h, left) = (b.width[k], b.height[k], area_of(b, k) * stays);
+                let flat = (w - (w * w - 4.0 * ROUND * left).max(0.0).sqrt()) / (2.0 * ROUND);
+                let new = flat.max(h.min(high)).min(h);
+                (b.width[k], b.height[k]) = (left / new + ROUND * new, new);
+                if k == 0 { b.a[2] -= 0.5 * (h - new) } else { b.b[2] -= 0.5 * (h - new) }
+            }
+            changed.push(id);
+        }
+        // Lines have no steps where their beads meet.
+        for id in changed {
+            if let Some([a, b]) = self.beads.get_mut(id..id + 2).and_then(|two| two.first_chunk_mut::<2>())
+                && a.b[..2] == b.a[..2]
+            {
+                let mean = |x: f32, y: f32| 0.5 * (x + y);
+                (a.width[1], a.height[1], a.b[2]) = (mean(a.width[1], b.width[0]), mean(a.height[1], b.height[0]), mean(a.b[2], b.a[2]));
+                (b.width[0], b.height[0], b.a[2]) = (a.width[1], a.height[1], a.b[2]);
+            }
+        }
+    }
+
+    /// The falling has given the beads from `first` on other numbers: `from` says for each which one it was, counted from there.
+    pub(super) fn renumber(&mut self, first: usize, beads: &[Bead], from: &[u32]) {
+        let Some(f) = &mut self.flowing else { return };
+        let at = f.whose.partition_point(|w| w.id < first);
+        let old: HashMap<usize, Whose> = f.whose.drain(at..).map(|w| (w.id - first, w)).collect();
+        let long = |b: &Bead| (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]).max(MIN_LEN);
+        let mut all: HashMap<usize, f32> = HashMap::new();
+        for (b, i) in beads.iter().zip(from) {
+            *all.entry(*i as usize).or_default() += long(b);
+        }
+        f.whose.extend(beads.iter().zip(from).enumerate().filter_map(|(k, (b, i))| {
+            let was = old.get(&(*i as usize))?;
+            Some(Whose { id: first + k, way: was.way, share: was.share * long(b) / all[&(*i as usize)] })
+        }));
     }
 
     /// Beads have moved: where they were and are, the height of the part follows from the beads again.
@@ -588,8 +717,8 @@ impl State<'_> {
             }
         }
         for c in cells {
-            let (_, time) = flowing.land.at(c);
-            flowing.land.set(c, self.surface(flowing.film.middle(c)), time);
+            let ((_, time), owner) = (flowing.land.at(c), flowing.land.owner(c));
+            flowing.land.set(c, self.surface(flowing.film.middle(c)), time, owner);
         }
         self.flowing = Some(flowing);
     }

@@ -112,6 +112,10 @@ pub struct Printer {
     pub bowden_mm: f32,
     /// Play of the belts: way that is lost when an axis turns round, in mm.
     pub backlash_mm: f32,
+    /// How far the nozzle gives way upwards when the melt pushes back: stiffness of gantry, belts and bed together, in N/mm (estimated).
+    pub z_stiffness_n_mm: f32,
+    /// Share of the filament asked for that the feeder really brings.
+    pub feeds: f32,
     /// Wobble of the drive gear around the motor shaft, as a fraction of the flow.
     pub feeder_eccentricity: f32,
     /// Circumference of the drive gear, in mm.
@@ -161,6 +165,8 @@ impl Default for Printer {
             advance_curve: None,
             bowden_mm: 0.0,
             backlash_mm: 0.008,
+            z_stiffness_n_mm: 200.0,
+            feeds: 1.0,
             feeder_eccentricity: 0.004,
             feeder_circumference_mm: 23.0,
             gear_ripple: 0.003,
@@ -670,6 +676,8 @@ impl SimConfig {
             "printer.bed_unevenness_mm" => Some(self.printer.bed_unevenness_mm),
             "printer.first_layer_offset_mm" => Some(self.printer.first_layer_offset_mm),
             "printer.backlash_mm" => Some(self.printer.backlash_mm),
+            "printer.z_stiffness_n_mm" => Some(self.printer.z_stiffness_n_mm),
+            "printer.feeds" => Some(self.printer.feeds),
             "printer.head_mass_g" => Some(self.printer.head_mass_g),
             "printer.guide_friction_n" => Some(self.printer.guide_friction_n),
             "printer.feeder_eccentricity" => Some(self.printer.feeder_eccentricity),
@@ -737,6 +745,8 @@ impl SimConfig {
             "printer.bed_unevenness_mm" => self.printer.bed_unevenness_mm = v,
             "printer.first_layer_offset_mm" => self.printer.first_layer_offset_mm = v,
             "printer.backlash_mm" => self.printer.backlash_mm = v,
+            "printer.z_stiffness_n_mm" => self.printer.z_stiffness_n_mm = v,
+            "printer.feeds" => self.printer.feeds = v,
             "printer.head_mass_g" => self.printer.head_mass_g = v,
             "printer.guide_friction_n" => self.printer.guide_friction_n = v,
             "printer.feeder_eccentricity" => self.printer.feeder_eccentricity = v,

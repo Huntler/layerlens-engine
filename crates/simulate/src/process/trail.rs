@@ -5,7 +5,7 @@
 use crate::film::LAYERS;
 
 /// Length of the pieces of the path in which the plastic is counted, mm, and over how much of it a cross-section is taken, mm.
-const PIECE: f32 = 0.1;
+pub(super) const PIECE: f32 = 0.1;
 const OVER: f32 = 0.2;
 /// The last so many steps of the nozzle are looked at for the nearest one.
 const LATELY: usize = 200;
@@ -45,7 +45,7 @@ pub(super) struct Laid {
 /// The cross-section of a line at one place.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Section {
-    /// mm².
+    /// mm²; below zero where the nozzle has ploughed up more of the layer below than it has laid.
     pub area: f32,
     /// How far its middle lies to the left of the nozzle's way, mm.
     pub aside: f32,
@@ -65,10 +65,13 @@ pub(super) struct Trail {
     pub spare: [f32; 2],
     /// Length so far, mm.
     pub long: f32,
+    /// Number of the first piece among those of all paths, from 1 on.
+    base: u32,
 }
 
 impl Trail {
     pub fn clear(&mut self) {
+        self.base = (self.base + self.pieces.len() as u32).max(1);
         self.points.clear();
         self.pieces.clear();
         (self.spare, self.long) = ([0.0; 2], 0.0);
@@ -81,8 +84,13 @@ impl Trail {
         self.pieces.resize((self.long / PIECE).ceil().max(1.0) as usize, Piece::default());
     }
 
-    /// Counts a cell to the nearest place.
-    pub fn count(&mut self, l: &Laid) {
+    /// Number of the piece at `s` mm of the way.
+    pub fn number(&self, s: f32) -> u32 {
+        self.base + ((s / PIECE) as u32).min(self.pieces.len().saturating_sub(1) as u32)
+    }
+
+    /// Counts a cell to the nearest place. Gives the number of its piece.
+    pub fn count(&mut self, l: &Laid) -> u32 {
         let from = self.points.len().saturating_sub(LATELY);
         let far = |p: &Point| (l.at[0] - p.at[0]).powi(2) + (l.at[1] - p.at[1]).powi(2);
         let (mut near, mut best) = (from, f32::INFINITY);
@@ -93,16 +101,16 @@ impl Trail {
                 (near, best) = (i, d);
             }
         }
-        let Some(p) = self.points.get(near) else { return };
+        let Some(p) = self.points.get(near) else { return 0 };
         let d = [l.at[0] - p.at[0], l.at[1] - p.at[1]];
         let (along, aside) = (d[0] * p.dir[0] + d[1] * p.dir[1], d[1] * p.dir[0] - d[0] * p.dir[1]);
         if near == 0 && along < 0.0 {
             self.spare[0] += l.volume;
-            return;
+            return self.base;
         }
         if near + 1 == self.points.len() && along > 0.0 {
             self.spare[1] += l.volume;
-            return;
+            return self.number(self.long);
         }
         // Shared between two pieces, by how near their middles are.
         let step = if near > 0 { p.s - self.points[near - 1].s } else { PIECE };
@@ -118,6 +126,17 @@ impl Trail {
             piece.above += l.above * share;
             (0..LAYERS).for_each(|i| piece.temps[i] += v * l.temps[i]);
         }
+        self.base + k as u32
+    }
+
+    /// Plastic between two places of the way, mm³.
+    pub fn volume(&self, [from, to]: [f32; 2]) -> f32 {
+        let last = self.pieces.len().min((to / PIECE).ceil() as usize);
+        let within = |k: usize| {
+            let [a, b] = [k as f32 * PIECE, ((k + 1) as f32 * PIECE).min(self.long)];
+            ((b.min(to) - a.max(from)) / (b - a).max(1e-6)).clamp(0.0, 1.0)
+        };
+        (((from / PIECE) as usize).min(last)..last).map(|k| within(k) * self.pieces[k].volume).sum()
     }
 
     /// The cross-section at `s` mm of the way.
@@ -136,9 +155,9 @@ impl Trail {
             sum.above += weight * p.above;
             (0..LAYERS).for_each(|i| sum.temps[i] += weight * p.temps[i]);
         }
-        let v = if sum.volume > 1e-9 { sum.volume } else { f32::INFINITY };
+        let v = if sum.volume > 1e-6 { sum.volume } else { f32::INFINITY };
         Section {
-            area: sum.volume.max(0.0) / long.max(0.2 * PIECE),
+            area: sum.volume / long.max(0.2 * PIECE),
             aside: sum.aside / v,
             room: sum.room / v,
             above: sum.above / v,

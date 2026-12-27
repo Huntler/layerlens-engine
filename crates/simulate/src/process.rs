@@ -405,6 +405,13 @@ struct Look {
     height: f32,
 }
 
+impl Look {
+    /// mm².
+    fn area(&self) -> f32 {
+        (self.width - ROUND * self.height) * self.height
+    }
+}
+
 /// The cross-section at the tip, which changes only as fast as the pool of melt there: sideways shift, width, the gap to
 /// the plastic below, the rise above the nozzle, and how far it curls up afterwards.
 type Pool = [f32; 5];
@@ -1348,6 +1355,7 @@ impl<'a> State<'a> {
             self.pulls.truncate(at);
             self.pulls.extend(pulls);
             self.follow(at, laid, [soft, sinks, strain]);
+            self.renumber(self.path, &fell, &from);
             beads = fell;
         }
         self.replace(from, moved, &before, beads);
@@ -1383,6 +1391,7 @@ impl<'a> State<'a> {
     fn close(&mut self, pass: &Pass, plain: &BeadPrint, end: bool, watch: &mut Watch) {
         let (job, l) = (self.job, pass.layer);
         self.settle(l, watch);
+        self.give_back(pass.lines.first().map_or(0.2, |p| plain.beads[p[2] as usize].height[0]));
         self.end = None;
         // All of the layer may hang on the nozzle; then the plain bead says what it is.
         let like = self.beads[self.first..].last().or(pass.lines.last().map(|p| &plain.beads[p[2] as usize])).copied();

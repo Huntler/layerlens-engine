@@ -23,6 +23,8 @@ const DEFAULT_JSON: &str = r#"{
     "advance_curve": null,
     "bowden_mm": 0,
     "backlash_mm": 0.008,
+    "z_stiffness_n_mm": 200,
+    "feeds": 1,
     "feeder_eccentricity": 0.004,
     "feeder_circumference_mm": 23,
     "gear_ripple": 0.003,
