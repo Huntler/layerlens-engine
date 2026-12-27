@@ -90,6 +90,8 @@ pub(crate) enum Cmd {
     Object(u32),
     WipeStart,
     WipeEnd,
+    /// The stages of a Prusa/Orca tool change on the wipe tower (`; CP TOOLCHANGE …`).
+    Toolchange(ToolchangeStage),
     // Motion-log commands, only emitted with `Options::motion_log`. The interpreter ignores them for now.
     /// G4: the machine waits this many seconds (P was milliseconds, S seconds; no parameter: 0).
     Wait(f32),
@@ -124,6 +126,17 @@ pub(crate) enum Cmd {
     FeedScale(f32),
     /// G10/G11: firmware retraction (true = retract); the length comes from the header.
     FwRetract(bool),
+}
+
+/// What the filament is doing during a `; CP TOOLCHANGE` block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ToolchangeStage {
+    /// Printing normally.
+    None,
+    /// Ramming onto the tower; it ends with the first retraction.
+    Unload,
+    /// The filament is out of the nozzle: cooling and loading moves push E but put nothing down.
+    Loading,
 }
 
 pub(crate) struct Lexed {
@@ -312,6 +325,16 @@ fn lex_comment(c: &[u8], out: &mut ChunkOut, in_header: bool) {
     }
     if t == b"WIPE_END" {
         out.cmds.push(Cmd::WipeEnd);
+        return;
+    }
+    if let Some(v) = value_after(t, b"CP TOOLCHANGE ") {
+        let stage = match v {
+            b"UNLOAD" => Some(ToolchangeStage::Unload),
+            b"LOAD" => Some(ToolchangeStage::Loading),
+            b"WIPE" | b"END" => Some(ToolchangeStage::None),
+            _ => None,
+        };
+        out.cmds.extend(stage.map(Cmd::Toolchange));
         return;
     }
     // Cura writes the layer count after its start G-code, outside the header.

@@ -4,7 +4,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use crate::lexer::{Cmd, FeatTag, Lexed, NO_TOOL, PE, PF, PI as P_I, PJ, PR, PX, PY, PZ, Params};
+use crate::lexer::{Cmd, FeatTag, Lexed, NO_TOOL, PE, PF, PI as P_I, PJ, PR, PX, PY, PZ, Params, ToolchangeStage};
 use crate::motion::{MotionLog, initial_state, retract_length};
 use crate::{
     Bounds, Cancel, Error, Feature, Header, JunctionKind, Layer, MachineState, ObjectBounds, Options, Progress, Report, Segment, Tool, Toolpaths,
@@ -41,6 +41,7 @@ struct Interp<'a> {
     max_tool: i32,
     feature: FeatTag,
     wiping: bool,
+    toolchange: ToolchangeStage,
     in_print: bool,
     markers: bool,
     width_comment: Option<f32>,
@@ -84,6 +85,7 @@ pub(crate) fn interpret(lexed: &Lexed, header: Header, opts: &Options, progress:
         max_tool,
         feature: FeatTag::Known(Feature::Other),
         wiping: false,
+        toolchange: ToolchangeStage::None,
         in_print: !lexed.has_layer_markers,
         markers: lexed.has_layer_markers,
         width_comment: None,
@@ -169,6 +171,7 @@ impl Interp<'_> {
             }
             Cmd::LayerChange => {
                 self.in_print = true;
+                self.toolchange = ToolchangeStage::None;
                 self.continuous = false;
                 self.travel_from = None;
                 if !self.cur().segments.is_empty() || self.cur().z_comment.is_some() {
@@ -218,6 +221,7 @@ impl Interp<'_> {
             }
             Cmd::WipeStart => self.wiping = true,
             Cmd::WipeEnd => self.wiping = false,
+            Cmd::Toolchange(stage) => self.toolchange = stage,
             // The machine-setting commands change the log only; they never touch the parser's own results.
             Cmd::Wait(s) => {
                 if let Some(lg) = self.log.as_mut() {
@@ -341,6 +345,9 @@ impl Interp<'_> {
         {
             *retracted = true;
         }
+        if de < 0.0 && self.toolchange == ToolchangeStage::Unload {
+            self.toolchange = ToolchangeStage::Loading;
+        }
         let pts = if code == 1 { vec![self.pos, target] } else { self.arc_points(code, p, target) };
         let mut total_len = 0.0;
         for w in pts.windows(2) {
@@ -350,7 +357,8 @@ impl Interp<'_> {
         self.report.time_s += t;
         self.cur().time_s += t;
 
-        let deposit = self.in_print && !self.wiping && de > 1e-7 && matches!(self.feature, FeatTag::Known(_)) && total_len > 1e-5;
+        let loading = self.toolchange == ToolchangeStage::Loading;
+        let deposit = self.in_print && !self.wiping && !loading && de > 1e-7 && matches!(self.feature, FeatTag::Known(_)) && total_len > 1e-5;
         let feature = match self.feature {
             FeatTag::Known(f) => f,
             FeatTag::Custom => Feature::Other,
@@ -758,6 +766,18 @@ mod tests {
         let (one, two) = (p.objects[0].bounds, p.objects[1].bounds);
         assert!(near(one.min, [9.8, 9.8, 0.0]) && near(one.max, [20.2, 30.2, 0.4]), "{one:?}");
         assert!(near(two.min, [39.8, 39.8, 0.0]) && near(two.max, [40.2, 50.2, 0.2]), "{two:?}");
+    }
+
+    #[test]
+    fn toolchange_loading_deposits_nothing() {
+        // PrusaSlicer's block: ramming, retraction, cooling moves, loading, then purging on the tower.
+        let g = "G90\nM83\n;LAYER_CHANGE\n;Z:0.2\n;TYPE:Wipe tower\nG1 X0 Y0 Z0.2\n; CP TOOLCHANGE START\n\
+                 ; CP TOOLCHANGE UNLOAD\nG1 X10 E0.5\nG1 E-15\nG1 X0 E5\nG1 X10 E-5\nT1\nG1 E10\n\
+                 ; CP TOOLCHANGE LOAD\nG1 X0 E63\n; CP TOOLCHANGE WIPE\nG1 X10 E0.5\n; CP TOOLCHANGE END\n";
+        let p = read(g);
+        assert_eq!(p.segment_count(), 2, "ramming and purge only");
+        let area = std::f64::consts::PI * 0.875f64.powi(2);
+        assert!((p.report.deposited_mm3 - area).abs() < 1e-6, "{}", p.report.deposited_mm3);
     }
 
     #[test]
