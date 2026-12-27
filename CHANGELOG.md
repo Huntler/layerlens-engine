@@ -20,6 +20,7 @@ First release candidate, used by [LayerLens](https://github.com/Huntler/LayerLen
   ([CALIBRATION.md](CALIBRATION.md)) has not been measured yet.
 - The inspection limits and the optimizer scores are estimates, not checked against real prints.
 - `.bgcode`, silk anisotropy, bridge droop and rounded top edges are not done.
-- Only Bambu Studio files were tried as real slicer output; other slicers are covered by synthetic tests.
+- Tested with files from Bambu Studio, PrusaSlicer 2.9.2, OrcaSlicer 2.5.4 and CuraEngine 5.0.0. The Cura application itself and
+  SuperSlicer were not tried.
 - GPU tests skip without a GPU, so automated runs do not test the renderer.
-- Large prints render and simulate more slowly than aimed for.
+- A large picture (2048², 512 samples) takes 13 to 30 s on an RTX 3070, and 42 to 73 s on an Apple M3 Pro.
