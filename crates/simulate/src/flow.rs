@@ -95,8 +95,8 @@ impl<'a> Flow<'a> {
             start.push([flow, per_mm, lag]);
             fed.push(sum);
             let slips = if per_mm > 0.0 {
-                let key = (m.state, state.map_or(0, |s| s.tool));
-                hotend.slips(channels.get(hotend, key, material, [nozzle, air.air_c], [usual, stay.mean()]).at(p.vc * per_mm * FILAMENT))
+                let filament = state.map_or(0, |s| s.tool);
+                hotend.slips(channels.get(hotend, filament, material, [nozzle, air.air_c], [usual, stay.mean()]).at(p.vc * per_mm * FILAMENT))
             } else {
                 0.0
             };

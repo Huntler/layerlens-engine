@@ -1296,12 +1296,12 @@ impl<'a> State<'a> {
     fn push(&mut self, m: usize, nozzle_c: f32, flow: f32, [w, h]: [f32; 2]) -> (f32, f32) {
         let (job, material) = (self.job, self.material(m));
         let state = job.motion.states.get(job.motion.moves[m].state as usize);
-        let key = (job.motion.moves[m].state, state.map_or(0, |s| s.tool));
+        let filament = state.map_or(0, |s| s.tool);
         let temps = [nozzle_c, self.job.air.air_c];
-        let mut channel = |mean: f32| self.channels.get(&job.hotend, key, material, temps, [self.tip.usual, mean]);
+        let mut channel = |mean: f32| self.channels.get(&job.hotend, filament, material, temps, [self.tip.usual, mean]);
         let (mut now, mut usual) = (channel(self.tip.stay.mean()), channel(self.tip.usual));
         if let Some(flowing) = &mut self.flowing {
-            [now, usual] = flowing.sets(key, material, nozzle_c, [now, usual], [w, h]);
+            [now, usual] = flowing.sets(filament, material, nozzle_c, [now, usual], [w, h]);
         }
         let error = job.cfg.printer.pressure_advance_error_s * material.pressure_lag;
         self.tip.full = now.gives * now.pressure + self.tip.usual * error;

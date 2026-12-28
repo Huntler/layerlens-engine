@@ -228,18 +228,20 @@ impl Hotend {
 /// The channels seen so far: many lines run alike.
 #[derive(Default)]
 pub(crate) struct Channels {
-    known: HashMap<(u32, u8, i32), Channel>,
+    known: HashMap<Runs, Channel>,
     /// The last one: mostly the next is the same.
-    last: Option<((u32, u8, i32), Channel)>,
+    last: Option<(Runs, Channel)>,
 }
 
+/// What a flow through the hot end depends on: the filament, the temperatures, the usual flow, and the mean one in steps.
+type Runs = (u8, [u32; 3], i32);
+
 impl Channels {
-    /// The channel of `hotend` for the usual `flow` of a melt that ran through at `mean`, within a few percent. `key`: what the
-    /// machine is set to, and the filament.
-    pub fn get(&mut self, hotend: &Hotend, key: (u32, u8), material: &MaterialProps, temps: [f32; 2], [flow, mean]: [f32; 2]) -> Channel {
+    /// The channel of `hotend` for the usual `flow` of a melt that ran through at `mean`, within a few percent.
+    pub fn get(&mut self, hotend: &Hotend, filament: u8, material: &MaterialProps, temps: [f32; 2], [flow, mean]: [f32; 2]) -> Channel {
         const FINE: f32 = 25.0;
         let step = (mean.max(0.05).ln() * FINE).round();
-        let key = (key.0, key.1, step as i32);
+        let key = (filament, [temps[0], temps[1], flow].map(f32::to_bits), step as i32);
         if let Some((_, last)) = self.last.filter(|(k, _)| *k == key) {
             return last;
         }

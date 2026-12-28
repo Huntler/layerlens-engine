@@ -95,14 +95,17 @@ struct Route {
     before: usize,
 }
 
+/// What a test line depends on: the filament, the temperature of the nozzle and the usual flow, and the height and cross-section in steps.
+type Test = (u8, [u32; 2], [i32; 2]);
+
 /// The melt below the nozzle and all that belongs to it.
 pub(super) struct Flowing<'a> {
     face: Face,
     cell: f32,
     land: Land,
     curves: HashMap<u8, Curve>,
-    /// Pressure below the nozzle on a test line with slow and with usual flow, Pa, and the melt there, mm³, per state, filament and height.
-    tests: HashMap<(u32, u8, i32), ([f32; 2], f32)>,
+    /// Pressure below the nozzle on a test line with slow and with usual flow, Pa, and the melt there, mm³.
+    tests: HashMap<Test, ([f32; 2], f32)>,
     /// The channel by itself, and with the usual pressure below the nozzle.
     channel: Option<[Channel; 2]>,
     /// What the melt below the nozzle did so far, per kind of line.
@@ -169,11 +172,11 @@ impl Flowing<'_> {
 
     /// The pressure below the nozzle on a straight line of `area` mm² over cold plastic, for a slow and for the usual `flow`, and how much
     /// melt is there.
-    fn test(&mut self, key: (u32, u8, i32), material: &MaterialProps, c: &Channel, [high, area]: [f32; 2]) -> ([f32; 2], f32) {
+    fn test(&mut self, key: Test, material: &MaterialProps, c: &Channel, [high, area]: [f32; 2]) -> ([f32; 2], f32) {
         if let Some(known) = self.tests.get(&key) {
             return *known;
         }
-        let curve = self.curves.entry(key.1).or_insert_with(|| Curve::new(material));
+        let curve = self.curves.entry(key.0).or_insert_with(|| Curve::new(material));
         let ground = |_: [i32; 2]| Ground { top: 0.0, temp: material.set_temp_c };
         let (step, mut holds) = (self.cell, 0.0);
         let gap = [SLOW, 1.0].map(|share| {
@@ -198,9 +201,11 @@ impl Flowing<'_> {
     }
 
     /// Sets the channel for the lines that follow. Gives the two for the store of melt: as warm as it is now, and as usual.
-    pub fn sets(&mut self, key: (u32, u8), material: &MaterialProps, nozzle_c: f32, [now, usual]: [Channel; 2], [w, h]: [f32; 2]) -> [Channel; 2] {
+    pub fn sets(&mut self, filament: u8, material: &MaterialProps, nozzle_c: f32, [now, usual]: [Channel; 2], [w, h]: [f32; 2]) -> [Channel; 2] {
         self.face.metal_c = nozzle_c;
-        let (gap, holds) = self.test((key.0, key.1, (h * 50.0).round() as i32), material, &usual, [h, (w - ROUND * h).max(0.1 * w) * h]);
+        let area = (w - ROUND * h).max(0.1 * w) * h;
+        let key = (filament, [nozzle_c, usual.flow].map(f32::to_bits), [h * 50.0, area * 100.0].map(|v| v.round() as i32));
+        let (gap, holds) = self.test(key, material, &usual, [h, area]);
         let with = [now, usual].map(|c| c.against(gap));
         self.channel = Some([now, with[0]]);
         (self.usual.gap, self.usual.holds) = (gap[1], holds);
