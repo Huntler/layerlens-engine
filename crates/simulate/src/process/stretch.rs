@@ -1,12 +1,13 @@
 //! Pieces of paths that are laid at the same time. How the melt flows below the nozzle takes nearly all of the time, so the paths are cut
-//! into stretches of a few millimetres. A stretch needs what the nozzle left beside it before, and the state of the nozzle where it begins.
+//! into stretches of a few millimetres, longer ones in long lines. A stretch needs what the nozzle left beside it before, and the state of the nozzle where it begins.
 //!
 //! - **What lies there.** A stretch waits for the earlier ones close to it, and sees the part with just their plastic on it. Whatever
 //!   else is done by then it does not look at, so the result does not depend on the number of threads.
 //! - **The nozzle.** If a stretch has to wait for the one before it on its path anyway, it just goes on from there. Any other in the
 //!   middle of a path begins some way early, with the pressure that those beside it had. Over that way the melt below the nozzle forgets
 //!   how it began, and what was laid on it is thrown away.
-//!   Where the one before turns out to have had another pressure there, all of the batch is laid once more, now from what it had.
+//!   Where the one before turns out to have had another pressure there, all of the batch is laid once more, now from what it had, for as
+//!   long as that helps.
 //! - **The books.** Where two stretches meet, the one hands over a little more or less melt than the other has. The difference is
 //!   taken off what the second one lays. Between two paths it goes through the travel first ([`Travel`]).
 
@@ -14,6 +15,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+use rayon::prelude::*;
 
 use super::land::Land;
 use super::trail::{self, PIECE, Way};
@@ -23,10 +26,14 @@ use crate::film::{Curve, Face, Film, Ground, LAYERS, Left, Push};
 use crate::materials::MaterialProps;
 use crate::nozzle::Channel;
 use crate::thermal::Patch;
+use crate::watch::Aside;
 
 /// Length of a stretch, mm, and how much earlier it begins.
-const LONG: f32 = 4.0;
-const EARLY: f32 = 1.5;
+const SHORT: Cut = Cut { long: 4.0, early: 1.5, wrong: 0.03 };
+/// The same in long lines, and from which length on a line is one, mm. In fields of them the lines swing: one with too much leaves too little
+/// room for the next. A wrong start only fades over a few millimetres there, and laying all again does not mend it.
+const LONG: Cut = Cut { long: 8.0, early: 5.0, wrong: 0.06 };
+const FIELD: f32 = 30.0;
 /// Plastic further away than this, mm, does not matter to a line: beyond the nozzle's face and half a line.
 const NEAR: f32 = 1.2;
 /// Melt that sticks out over an edge by this much of a layer makes a floor for the next one.
@@ -35,10 +42,11 @@ const FLOOR: f32 = 0.3;
 const EVENS: f32 = 6.0;
 /// The push of the melt and of the wall moves the nozzle aside by no more than this, mm.
 const ASIDE: f32 = 0.3;
-/// A batch is laid anew if its stretches begin with so much more or less plastic in the nozzle than there should be, as a share of what they
-/// lay, and at most so often.
-const WRONG: f32 = 0.03;
+/// A batch is laid at most so often, and no more once a time leaves more than this share of what was wrong.
 const TIMES: usize = 6;
+const HELPS: f32 = 0.75;
+/// Less than this share of a change at the start of a stretch is not reckoned with where it takes over: the start would jump.
+const LASTS: f32 = 0.3;
 /// In so many steps the room below a nozzle that is set down in the middle of a path is filled.
 const FILLS: usize = 8;
 /// Of what a stretch lays at most this share is taken away or added to balance the books.
@@ -70,6 +78,8 @@ impl Feels {
 
 /// What does not change along a line.
 pub(super) struct Line<'a> {
+    /// How long it is, mm.
+    pub long: f32,
     pub material: &'a MaterialProps,
     pub filament: u8,
     /// The kind of line, for what to expect of the next ones.
@@ -140,6 +150,8 @@ pub(super) struct Place {
 
 /// A part of a path that is laid in one go.
 pub(super) struct Stretch {
+    /// See [`Cut`].
+    wrong: f32,
     pub path: usize,
     /// Its pieces, and the one it begins early with.
     pub pieces: Range<usize>,
@@ -210,6 +222,15 @@ pub(super) struct Spot {
     open: bool,
 }
 
+/// How a path is cut: the length of a stretch, and how much earlier it begins, mm.
+#[derive(Clone, Copy)]
+pub(super) struct Cut {
+    long: f32,
+    early: f32,
+    /// So much more or less plastic in the nozzle than there should be is no matter, as a share of what it lays.
+    wrong: f32,
+}
+
 /// What a stretch has laid.
 pub(super) struct Done {
     pub spots: Vec<Spot>,
@@ -224,9 +245,9 @@ pub(super) struct Done {
     /// The mean, and at its end.
     pub feels: Feels,
     last: Feels,
-    /// Plastic in the nozzle as it begins early, mm³, and how much of a change of that is left where the next stretch begins.
+    /// Plastic in the nozzle as it begins early, mm³, and how much of a change of that is left where it takes over, and at its end.
     began: f32,
-    fades: f32,
+    fades: [f32; 2],
     /// The state of the nozzle where the next stretch begins early.
     next: Option<Start>,
 }
@@ -257,16 +278,25 @@ pub(super) struct Batch<'a> {
     pub usual: Feels,
     /// How far a force pushes the nozzle up, mm/N.
     pub soft: f32,
+    /// Who looks on.
+    pub aside: &'a Aside<'a>,
+}
+
+/// How the stretch is to be cut that begins with the first of these pieces.
+pub(super) fn cut_of(pieces: &[Piece], lines: &[Line]) -> Cut {
+    let near = pieces.first().map_or(0.0, |p| p.s[0] + SHORT.long);
+    // It may begin on the short way from one long line to the next.
+    let long = pieces.iter().take_while(|p| p.s[0] < near).any(|p| lines[p.line as usize].long >= FIELD);
+    if long { LONG } else { SHORT }
 }
 
 /// How many of the pieces that are in no stretch yet make the next one: none as long as too few are left behind it, unless the path has `ended`.
-pub(super) fn cut(pieces: &[Piece], ended: bool) -> Option<usize> {
+pub(super) fn cut(pieces: &[Piece], by: Cut, ended: bool) -> Option<usize> {
     let from = pieces.first()?.s[0];
-    let long = pieces.last()?.s[1] - from;
-    if long < 1.5 * LONG {
+    if pieces.last()?.s[1] - from < 1.5 * by.long {
         return ended.then_some(pieces.len());
     }
-    Some(pieces.partition_point(|p| p.s[1] < from + LONG) + 1).map(|n| n.min(pieces.len()))
+    Some(pieces.partition_point(|p| p.s[1] < from + by.long) + 1).map(|n| n.min(pieces.len()))
 }
 
 impl Done {
@@ -277,9 +307,16 @@ impl Done {
 }
 
 impl Stretch {
-    /// `pieces` of a path whose first piece is `first`; `warm` gives the temperatures in a box.
-    pub fn new(path: usize, all: &[Piece], first: usize, pieces: Range<usize>, last: bool, warm: &dyn Fn([f32; 2], [f32; 2]) -> Patch) -> Self {
-        let from = all[pieces.start].s[0] - EARLY;
+    /// `pieces` of a path, cut as `cut` says, but it does not begin before piece `first`; `warm` gives the temperatures in a box.
+    pub fn new(
+        path: usize,
+        all: &[Piece],
+        (cut, first): (Cut, usize),
+        pieces: Range<usize>,
+        last: bool,
+        warm: &dyn Fn([f32; 2], [f32; 2]) -> Patch,
+    ) -> Self {
+        let from = all[pieces.start].s[0] - cut.early;
         let early = if pieces.start == first { first } else { first + all[first..pieces.start].partition_point(|p| p.s[1] <= from) };
         let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for p in all[early..pieces.end].iter().flat_map(|p| [p.from, p.to]) {
@@ -287,7 +324,7 @@ impl Stretch {
                 (low[k], high[k]) = (low[k].min(p[k]), high[k].max(p[k]));
             }
         }
-        Stretch { path, early, last, warm: warm(low, high), heated: all.len(), low, high, pieces }
+        Stretch { wrong: cut.wrong, path, early, last, warm: warm(low, high), heated: all.len(), low, high, pieces }
     }
 }
 
@@ -327,18 +364,23 @@ struct Hand {
 }
 
 /// Lays all of a batch.
-pub(super) fn lay(batch: &Batch) -> Vec<Done> {
+pub(super) fn lay(batch: &Batch) -> Option<Vec<Done>> {
     let needs = needs(batch);
     let mut starts = vec![None; needs.len()];
-    let mut done = once(batch, needs.clone(), &starts);
-    for _ in 1..TIMES {
-        if wrong(batch, &done) <= WRONG {
+    let mut done = once(batch, needs.clone(), &starts, 0)?;
+    let mut off = wrong(batch, &done);
+    for time in 1..TIMES {
+        if off <= 1.0 {
             break;
         }
         begin(batch, &needs, &done, &mut starts);
-        done = once(batch, needs.clone(), &starts);
+        done = once(batch, needs.clone(), &starts, time)?;
+        let was = std::mem::replace(&mut off, wrong(batch, &done));
+        if off > HELPS * was {
+            break;
+        }
     }
-    done
+    Some(done)
 }
 
 /// What the stretch before `i` leaves in the nozzle for it, mm³. `more`: if that had this much more at its end.
@@ -353,34 +395,33 @@ fn over(batch: &Batch, done: &[Done], i: usize) -> f32 {
     line.strength * (done[i].begins - had(batch, done, i, 0.0)) + done[i].below[0] - done[i - 1].below[1]
 }
 
-/// The same for all, as a share of what they lay.
+/// The same for all, as a share of what is no matter.
 fn wrong(batch: &Batch, done: &[Done]) -> f32 {
     let off: f32 = (1..done.len()).map(|i| over(batch, done, i).abs()).sum();
-    off / done.iter().map(Done::laid).sum::<f32>().max(1e-6)
+    off / done.iter().zip(batch.stretches).map(|(d, s)| s.wrong * d.laid()).sum::<f32>().max(1e-6)
 }
 
-/// How the stretches should begin, from what came of the last time. A change goes on from stretch to stretch and fades on the way, as the more
-/// melt there is in the nozzle, the faster it comes out.
+/// How the stretches should begin, so that each takes over with what the one before has left at its end. A change there fades on the way, as the
+/// more melt there is in the nozzle, the faster it comes out.
 fn begin(batch: &Batch, needs: &[Vec<usize>], done: &[Done], starts: &mut [Option<Start>]) {
+    // How much more the one before will have at its end than the last time.
     let mut more = 0.0;
-    for i in 0..done.len() {
-        let (d, s) = (&done[i], &batch.stretches[i]);
-        if i > 0 {
-            let before = &done[i - 1];
-            let same = batch.stretches[i - 1].path == s.path;
-            if !same {
-                let stored = had(batch, done, i, more);
-                more = stored - d.began;
+    for (i, d) in done.iter().enumerate() {
+        let mut adds = 0.0;
+        if let Some(before) = i.checked_sub(1).map(|b| &done[b]) {
+            let stored = had(batch, done, i, more);
+            if batch.stretches[i - 1].path != batch.stretches[i].path {
+                adds = stored - d.began;
                 starts[i] = Some(Start { feels: before.last, stored });
             } else if goes_on(batch, needs, i) {
                 // It begins as the one before ends, whatever that is.
+                adds = more;
             } else if let Some(next) = before.next {
-                let stored = next.stored + more;
-                more = stored - d.began;
-                starts[i] = Some(Start { stored, ..next });
+                adds = (stored - d.begins) / d.fades[0].max(LASTS);
+                starts[i] = Some(Start { stored: (d.began + adds).max(0.0), ..next });
             }
         }
-        more *= d.fades;
+        more = adds * d.fades[1];
     }
 }
 
@@ -390,8 +431,9 @@ fn goes_on(batch: &Batch, needs: &[Vec<usize>], i: usize) -> bool {
     i > 0 && i < all.len() && all[i - 1].path == all[i].path && needs[i].last() == Some(&(i - 1))
 }
 
-/// Lays it once, each stretch as soon as those it needs are done. `starts`: how the stretches begin early, as far as that is known.
-fn once(batch: &Batch, needs: Vec<Vec<usize>>, starts: &[Option<Start>]) -> Vec<Done> {
+/// Lays it once, each stretch as soon as those it needs are done. `starts`: how the stretches begin early, as far as that is known. `time`:
+/// how often that was done before.
+fn once(batch: &Batch, needs: Vec<Vec<usize>>, starts: &[Option<Start>], time: usize) -> Option<Vec<Done>> {
     let mut next = vec![Vec::new(); needs.len()];
     for (i, needs) in needs.iter().enumerate() {
         needs.iter().for_each(|j| next[*j].push(i));
@@ -405,6 +447,8 @@ fn once(batch: &Batch, needs: Vec<Vec<usize>>, starts: &[Option<Start>]) -> Vec<
         needs,
         next,
         films: Mutex::new(Vec::new()),
+        laid: AtomicUsize::new(0),
+        time,
     };
     rayon::scope(|scope| {
         for i in (0..run.needs.len()).filter(|i| run.needs[*i].is_empty()) {
@@ -412,15 +456,18 @@ fn once(batch: &Batch, needs: Vec<Vec<usize>>, starts: &[Option<Start>]) -> Vec<
             scope.spawn(move |scope| run.stretch(scope, i));
         }
     });
-    run.done.into_iter().filter_map(OnceLock::into_inner).collect()
+    // One is missing if the run was cancelled.
+    run.done.into_iter().map(OnceLock::into_inner).collect()
+}
+
+/// Whether two pieces, each from one point to another, lie beside each other. They are too short for a crossing to be missed.
+fn near(a: [[f32; 2]; 2], b: [[f32; 2]; 2]) -> bool {
+    [(a[1], b[1]), (a[0], b[1]), (a[1], b[0])].iter().any(|(p, q)| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) < NEAR * NEAR)
 }
 
 /// For every stretch the earlier ones that it lies beside.
 fn needs(batch: &Batch) -> Vec<Vec<usize>> {
-    let near = |a: &[Piece], b: &[Piece]| {
-        a.iter()
-            .any(|p| b.iter().any(|q| [(p.to, q.to), (p.from, q.to), (p.to, q.from)].iter().any(|(p, q)| (0..2).all(|k| (p[k] - q[k]).abs() < NEAR))))
-    };
+    let near = |a: &[Piece], b: &[Piece]| a.iter().any(|p| b.iter().any(|q| near([p.from, p.to], [q.from, q.to])));
     let all = batch.stretches;
     let of = |i: usize| {
         let s = &all[i];
@@ -438,7 +485,7 @@ fn needs(batch: &Batch) -> Vec<Vec<usize>> {
         };
         (0..i).filter(beside).collect()
     };
-    (0..all.len()).map(of).collect()
+    (0..all.len()).into_par_iter().map(of).collect()
 }
 
 struct Run<'a> {
@@ -452,6 +499,9 @@ struct Run<'a> {
     hands: Vec<Mutex<Option<Hand>>>,
     /// Nozzles that are not used just now.
     films: Mutex<Vec<Film>>,
+    /// How many are done, and how often all of them were laid before.
+    laid: AtomicUsize,
+    time: usize,
 }
 
 impl Run<'_> {
@@ -460,6 +510,9 @@ impl Run<'_> {
     }
 
     fn stretch<'s>(&'s self, scope: &rayon::Scope<'s>, i: usize) {
+        if self.batch.aside.stopped() {
+            return;
+        }
         let hand = if self.goes_on(i) { lock(&self.hands[i - 1]).take() } else { None };
         let hand = hand.unwrap_or_else(|| self.sets_down(i));
         let (done, hand) = Laying::new(self.batch, i, self.goes_on(i), self.view(i), hand).run(self.goes_on(i));
@@ -470,6 +523,10 @@ impl Run<'_> {
         }
         // Nobody else has this number.
         let _ = self.done[i].set(done);
+        let laid = self.laid.fetch_add(1, Ordering::Relaxed) + 1;
+        // Half of what is left with every time, as nobody knows how many there will be.
+        let left = 0.5f32.powi(self.time as i32);
+        self.batch.aside.tell(1.0 - left * (1.0 - 0.5 * laid as f32 / self.done.len() as f32));
         for j in &self.next[i] {
             if self.waits[*j].fetch_sub(1, Ordering::AcqRel) == 1 {
                 scope.spawn(move |scope| self.stretch(scope, *j));
@@ -588,7 +645,7 @@ impl<'a> Laying<'a> {
             feels: Feels::default(),
             last: Feels::default(),
             began: hand.stored,
-            fades: 1.0,
+            fades: [1.0; 2],
             next: None,
         };
         let Hand { film, way, at, plane, feels, stored } = hand;
@@ -631,13 +688,11 @@ impl<'a> Laying<'a> {
         if !on && s.early < s.pieces.start {
             self.fills(first);
         }
-        let mut fades = 0.0;
         for k in from..s.pieces.end {
             if self.early == k {
                 let feels = Feels { holds: self.held(k), ..self.feels };
                 self.done.next = Some(Start { feels, stored: self.stored });
                 self.early = usize::MAX;
-                fades = self.done.fades;
             }
             if k == s.pieces.start {
                 self.takes_over(k, on || k > s.early);
@@ -652,9 +707,6 @@ impl<'a> Laying<'a> {
         *f = Feels { gap: f.gap * n, lift: f.lift * n, force: f.force * n, warms: f.warms * n, holds: 0.0 };
         self.done.feels.holds = self.held(s.pieces.end - 1);
         self.done.last = self.feels;
-        if self.done.next.is_some() {
-            self.done.fades = fades;
-        }
         let way = self.done.way.clone();
         self.hands_over();
         let Laying { film, at, plane, feels, stored, done, .. } = self;
@@ -693,6 +745,7 @@ impl<'a> Laying<'a> {
         self.done.way.empty();
         self.done.feels = Feels::default();
         self.done.begins = self.stored;
+        self.done.fades[0] = self.done.fades[1];
         self.done.below[0] = if holds { self.held(k) } else { 0.0 };
     }
 
@@ -738,7 +791,7 @@ impl<'a> Laying<'a> {
         let out = if p.asked > 0.0 { tip.run(p.fed, takes, narrow(line.channel, self.feels.gap, p.asked / takes.max(1e-6))) } else { 0.0 };
         self.stored = tip.stored;
         let cold = volume(line, p, share(line, p, out));
-        self.done.fades *= (-out / (tip.thins * tip.stored.max(0.1 * tip.full))).exp();
+        self.done.fades[1] *= (-out / (tip.thins * tip.stored.max(0.1 * tip.full))).exp();
         // A new line drags at the part in another direction.
         let force = if self.line != p.line { 0.0 } else { self.feels.force };
         self.line = p.line;
@@ -869,4 +922,22 @@ pub(super) fn balance(batch: &Batch, done: &[Done]) -> (Vec<f32>, f32) {
         if laid > 1e-6 { 1.0 - less / laid } else { 1.0 }
     });
     (shares.collect(), much)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LONG, SHORT, near};
+
+    /// Else each stretch of a straight line would have to wait for the one before.
+    #[test]
+    fn a_line_does_not_lie_beside_itself_at_any_angle() {
+        for deg in 0..360 {
+            let (y, x) = (deg as f32).to_radians().sin_cos();
+            let at = |s: f32| [100.0 + s * x, 100.0 + s * y];
+            for early in [SHORT.early, LONG.early] {
+                assert!(!near([at(early), at(early + 0.1)], [at(-0.1), at(0.0)]), "{deg}°");
+            }
+            assert!(near([at(0.8), at(0.9)], [at(-0.1), at(0.0)]), "{deg}°");
+        }
+    }
 }

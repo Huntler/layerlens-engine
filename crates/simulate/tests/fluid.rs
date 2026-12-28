@@ -1,9 +1,12 @@
 //! What the melt does where lines meet: small prints with the flow of the melt solved, and nothing else switched on.
 
+use std::sync::Mutex;
+use std::time::Instant;
+
 use layerlens_beads::{Bead, BeadPrint, STRING};
 use layerlens_gcode::{Cancel, Options, Toolpaths, read_bytes};
 use layerlens_simulate::config::{Effects, Method, SimConfig};
-use layerlens_simulate::simulate;
+use layerlens_simulate::{Error, simulate};
 
 const FILAMENT: f32 = 2.405;
 /// Cross-section of a line of 0.45 by 0.2 mm, mm², and how far such lines lie apart.
@@ -32,6 +35,10 @@ fn quiet() -> SimConfig {
 
 /// Layers of 0.2 mm, each of paths through points, at 50 mm/s. `flow`: filament against what a line of 0.45 mm takes.
 fn print(layers: usize, flow: f32, paths: &dyn Fn(usize) -> Vec<Vec<[f32; 2]>>, cfg: &SimConfig) -> BeadPrint {
+    simulate(&read(layers, flow, paths), cfg, &(), &Cancel::new()).expect("runs")
+}
+
+fn read(layers: usize, flow: f32, paths: &dyn Fn(usize) -> Vec<Vec<[f32; 2]>>) -> Toolpaths {
     let mut g = String::from("; nozzle_diameter = 0.4\nG90\nM83\nM104 S215\nM140 S60\nM106 S255\n");
     for l in 1..=layers {
         let z = l as f32 * 0.2;
@@ -45,8 +52,7 @@ fn print(layers: usize, flow: f32, paths: &dyn Fn(usize) -> Vec<Vec<[f32; 2]>>, 
         }
         g += "G4 P5000\n";
     }
-    let read: Toolpaths = read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses");
-    simulate(&read, cfg, &(), &Cancel::new()).expect("runs")
+    read_bytes(g.as_bytes(), &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("parses")
 }
 
 fn volume(beads: &[Bead]) -> f32 {
@@ -286,13 +292,47 @@ fn a_line_is_whole_up_to_a_sharp_turn() {
     }
 }
 
+/// A path to and fro at 45°, in lines of `long` mm.
+fn slanted(long: f32, lines: usize) -> Vec<[f32; 2]> {
+    let half = long / 8f32.sqrt();
+    let end = |i: usize, k: usize| {
+        let (aside, along) = (i as f32 * APART / 2f32.sqrt(), if (i + k).is_multiple_of(2) { half } else { -half });
+        [70.0 + along - aside, 70.0 + along + aside]
+    };
+    (0..lines).flat_map(|i| [end(i, 0), end(i, 1)]).collect()
+}
+
+/// A single path can take a minute: who does not want it any more must not wait for its end, and sees it go on.
+#[test]
+fn a_long_path_can_be_cancelled_and_tells_how_far_it_is() {
+    let paths = read(1, 1.0, &|_| vec![slanted(60.0, 150)]);
+    let (cancel, start) = (Cancel::new(), Instant::now());
+    let told = Mutex::new(Vec::new());
+    let look = |stage: &str, share: f32| {
+        if !stage.starts_with("PRINTING") {
+            return;
+        }
+        let mut told = told.lock().expect("no panic");
+        told.push(share);
+        if told.iter().filter(|s| **s > 0.0).count() == 3 {
+            cancel.cancel();
+        }
+    };
+    assert!(matches!(simulate(&paths, &quiet(), &look, &cancel), Err(Error::Cancelled)));
+    let told = told.lock().expect("no panic");
+    assert!(told.windows(2).all(|w| w[0] <= w[1]) && told.last().is_some_and(|s| *s < 0.9), "{told:?} after {:?}", start.elapsed());
+}
+
 /// Pieces of the paths are laid at the same time: how many at once must not show.
 #[test]
 fn any_number_of_threads_lays_the_same() {
     // Crowded, so that the pieces depend on each other and are laid more than once.
     let field = |l: usize| {
         let line = |c: f32| if l.is_multiple_of(2) { vec![[20.0, c], [32.0, c]] } else { vec![[c, 20.0], [c, 32.0]] };
-        (0..12).map(|i| line(20.0 + i as f32 * APART)).collect()
+        let mut paths: Vec<_> = (0..12).map(|i| line(20.0 + i as f32 * APART)).collect();
+        // Long lines are cut in another way.
+        paths.push(slanted(35.0, 8));
+        paths
     };
     let run = |threads: usize| {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");

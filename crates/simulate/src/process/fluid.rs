@@ -24,7 +24,7 @@ use crate::melt::Melt;
 use crate::nozzle::{Channel, FACE, SLOW};
 use crate::plan::Planned;
 use crate::trouble::{self, Curl};
-use crate::watch::Watch;
+use crate::watch::{Aside, Watch};
 
 /// A test line that long says what pressure a printer is tuned for, in bores.
 const TESTS: f32 = 8.0;
@@ -35,8 +35,10 @@ const WIDEST: f32 = 2.5;
 const EVENLY: f32 = 1.0;
 /// At least this share of a line stays when the nozzle ploughs through it: the trace is still there.
 const LEAST: f32 = 0.05;
-/// Pieces of lines that are planned before their melt is followed.
-const BATCH: usize = 6000;
+/// Pieces of lines that are planned before their melt is followed, without the longest path: that one alone would keep few cores busy. And
+/// the most with it, which take about a gigabyte.
+const BATCH: usize = 24_000;
+const MOST: usize = 400_000;
 /// How much of what the melt did in a batch counts for what to expect of the next, against all before.
 const LEARNS: f32 = 0.5;
 
@@ -217,8 +219,8 @@ impl Flowing<'_> {
         self.expects.get(&kind).copied().unwrap_or(self.usual)
     }
 
-    /// Follows the melt of all that is planned.
-    fn melts(&mut self, plate: &super::Plate, soft: f32) -> (Vec<Done>, Vec<Trail>) {
+    /// Follows the melt of all that is planned; `None` if the run was cancelled meanwhile.
+    fn melts(&mut self, plate: &super::Plate, soft: f32, aside: &Aside) -> Option<(Vec<Done>, Vec<Trail>)> {
         let mut paths = Vec::with_capacity(self.routes.len());
         let mut trails = Vec::with_capacity(self.routes.len());
         for r in &self.routes {
@@ -242,8 +244,9 @@ impl Flowing<'_> {
             expects: &self.expects,
             usual: self.usual,
             soft,
+            aside,
         };
-        let done = stretch::lay(&batch);
+        let done = stretch::lay(&batch)?;
         let (shares, over) = stretch::balance(&batch, &done);
         self.owes += over;
         for ((s, d), share) in self.stretches.iter().zip(&done).zip(&shares) {
@@ -256,7 +259,25 @@ impl Flowing<'_> {
             }
         }
         self.learn(&done);
-        (done, trails)
+        Some((done, trails))
+    }
+
+    /// Whether enough is planned to be laid at the same time.
+    fn full(&self) -> bool {
+        let all = self.pieces.len();
+        let ends = self.routes.iter().skip(1).map(|r| r.piece).chain([all]);
+        let longest = self.routes.iter().zip(ends).map(|(r, end)| end - r.piece).max().unwrap_or(0);
+        all - longest > BATCH || all > MOST
+    }
+
+    /// Nothing is planned any more.
+    fn forgets(&mut self) {
+        self.routes.clear();
+        self.pending.clear();
+        self.stretches.clear();
+        self.lines.clear();
+        self.pieces.clear();
+        self.cut = 0;
     }
 
     /// What to expect of the next lines of each kind: what those just laid did.
@@ -372,7 +393,7 @@ impl State<'_> {
         if !on {
             self.ends_path();
             // What hangs falls before anything else is laid.
-            if self.flowing.as_ref().is_some_and(|f| f.pieces.len() > BATCH || f.routes.last().is_some_and(|r| r.hangs))
+            if self.flowing.as_ref().is_some_and(|f| f.full() || f.routes.last().is_some_and(|r| r.hangs))
                 || self.fall.as_ref().is_some_and(|f| f.carries())
             {
                 self.settle(at.0, watch);
@@ -481,7 +502,9 @@ impl State<'_> {
         let warm = &self.warm;
         let Some(f) = &mut self.flowing else { return };
         let Some(first) = f.routes.last().map(|r| r.piece) else { return };
-        while let Some(to) = stretch::cut(&f.pieces[f.cut..], ended).map(|n| f.cut + n) {
+        loop {
+            let by = stretch::cut_of(&f.pieces[f.cut..], &f.lines);
+            let Some(to) = stretch::cut(&f.pieces[f.cut..], by, ended).map(|n| f.cut + n) else { break };
             let start = &f.pieces[f.cut];
             let (top, high) = (start.plane, f.lines[start.line as usize].high);
             // As far as the window reaches, and down to what the melt can touch.
@@ -490,7 +513,10 @@ impl State<'_> {
                 warm.patch([low[0] - far, low[1] - far, (top - 2.0 * high - 0.4).max(0.0)], [up[0] + far, up[1] + far, top])
             };
             let last = ended && to == f.pieces.len();
-            f.stretches.push(Stretch::new(f.routes.len() - 1, &f.pieces, first, f.cut..to, last, &patch));
+            // Not before the one that says in what state the nozzle is there.
+            let path = f.routes.len() - 1;
+            let first = f.stretches.last().filter(|s| s.path == path).map_or(first, |s| s.pieces.start);
+            f.stretches.push(Stretch::new(path, &f.pieces, (by, first), f.cut..to, last, &patch));
             f.cut = to;
         }
     }
@@ -645,6 +671,7 @@ impl State<'_> {
         let Some(f) = &mut self.flowing else { return (0, Feels::default()) };
         f.curves.entry(way.segment.filament).or_insert_with(|| Curve::new(material));
         f.lines.push(Line {
+            long: way.long,
             material,
             filament: way.segment.filament,
             kind: way.kind,
@@ -690,7 +717,13 @@ impl State<'_> {
             return;
         }
         let Some(mut f) = self.flowing.take() else { return };
-        let (done, trails) = f.melts(&self.plate, 1.0 / self.job.cfg.printer.z_stiffness_n_mm);
+        let laid = f.melts(&self.plate, 1.0 / self.job.cfg.printer.z_stiffness_n_mm, &watch.aside());
+        watch.lie = Some(watch.done);
+        let Some((done, trails)) = laid else {
+            f.forgets();
+            self.flowing = Some(f);
+            return;
+        };
         // What the nozzle really held at the end of each path runs out on the way to the next one.
         let ends: Vec<f32> = (0..f.routes.len()).filter_map(|k| f.stretches.iter().rposition(|s| s.path == k)).map(|i| done[i].ends).collect();
         for (r, end) in f.routes.iter().skip(1).zip(&ends) {
@@ -727,9 +760,7 @@ impl State<'_> {
             self.cools(route.layer, route.melt, route.air, watch);
         }
         if let Some(f) = &mut self.flowing {
-            f.lines.clear();
-            f.pieces.clear();
-            f.cut = 0;
+            f.forgets();
         }
     }
 

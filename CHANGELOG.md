@@ -4,6 +4,8 @@
 
 - The fluid model uses all cores and does less work per step: it takes about a tenth of the time on 16 threads. Pieces of the path are followed at
   the same time; the result is the same with any number of threads.
+- Large solid layers no longer keep one core busy and the others waiting: lines at 45° counted as lying beside themselves. The progress goes
+  on, and cancelling works, while a long path is laid.
 - `walls.melt_shrink` is optional now. Without a number, how much the lines of a wall draw on each other follows from the plastic and how
   each line cools.
 - Fixed: the viscosity was up to 16 % off, and lines dragged differently in −x and −y than in +x and +y.

@@ -702,6 +702,7 @@ pub(crate) fn run(
     let mut watch = Watch::new(cancel, progress, show, plain.layers.len(), whole);
     watch.all = passes.iter().map(|p| p.lines.len() as f64).sum();
     let (mut state, mut plan) = rayon::join(|| State::new(job, &plain), || Plan::new(job, &plain, &passes));
+    watch.lie = state.flowing.is_some().then_some(0.0);
     let pulls = job.cfg.pulls();
     let mut next = 0usize;
     for (n, pass) in passes.iter().enumerate() {

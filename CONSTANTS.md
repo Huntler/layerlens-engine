@@ -1,7 +1,7 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-308 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+311 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
 
 ## `channel.rs`
@@ -208,7 +208,8 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `WIDEST` | `2.5` | So many times as wide as planned a line gets at most. At a sharp turn all that was pushed out of it is nearest to one point: it goes on along the line instead. |
 | `EVENLY` | `1.0` | Over this length what a cross-section has too much is taken off the next ones, mm. |
 | `LEAST` | `0.05` | At least this share of a line stays when the nozzle ploughs through it: the trace is still there. |
-| `BATCH` | `6000` | Pieces of lines that are planned before their melt is followed. |
+| `BATCH` | `24_000` | Pieces of lines that are planned before their melt is followed, without the longest path: that one alone would keep few cores busy. And the most with it, which take about a gigabyte. |
+| `MOST` | `400_000` | Pieces of lines that are planned before their melt is followed, without the longest path: that one alone would keep few cores busy. And the most with it, which take about a gigabyte. |
 | `LEARNS` | `0.5` | How much of what the melt did in a batch counts for what to expect of the next, against all before. |
 
 ## `process/land.rs`
@@ -221,14 +222,16 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 
 | Name | Value | What it is, unit, source |
 |---|---|---|
-| `LONG` | `4.0` | Length of a stretch, mm, and how much earlier it begins. |
-| `EARLY` | `1.5` | Length of a stretch, mm, and how much earlier it begins. |
+| `SHORT` | `Cut { long: 4.0, early: 1.5, wrong: 0.03 }` | Length of a stretch, mm, and how much earlier it begins. |
+| `LONG` | `Cut { long: 8.0, early: 5.0, wrong: 0.06 }` | The same in long lines, and from which length on a line is one, mm. In fields of them the lines swing: one with too much leaves too little room for the next. A wrong start only fades over a few millimetres there, and laying all again does not mend it. |
+| `FIELD` | `30.0` | The same in long lines, and from which length on a line is one, mm. In fields of them the lines swing: one with too much leaves too little room for the next. A wrong start only fades over a few millimetres there, and laying all again does not mend it. |
 | `NEAR` | `1.2` | Plastic further away than this, mm, does not matter to a line: beyond the nozzle's face and half a line. |
 | `FLOOR` | `0.3` | Melt that sticks out over an edge by this much of a layer makes a floor for the next one. |
 | `EVENS` | `6.0` | The pressure below the nozzle acts back on the melt in it evened out over this many cells: the grid makes it flicker. |
 | `ASIDE` | `0.3` | The push of the melt and of the wall moves the nozzle aside by no more than this, mm. |
-| `WRONG` | `0.03` | A batch is laid anew if its stretches begin with so much more or less plastic in the nozzle than there should be, as a share of what they lay, and at most so often. |
-| `TIMES` | `6` | A batch is laid anew if its stretches begin with so much more or less plastic in the nozzle than there should be, as a share of what they lay, and at most so often. |
+| `TIMES` | `6` | A batch is laid at most so often, and no more once a time leaves more than this share of what was wrong. |
+| `HELPS` | `0.75` | A batch is laid at most so often, and no more once a time leaves more than this share of what was wrong. |
+| `LASTS` | `0.3` | Less than this share of a change at the start of a stretch is not reckoned with where it takes over: the start would jump. |
 | `FILLS` | `8` | In so many steps the room below a nozzle that is set down in the middle of a path is filled. |
 | `MOST` | `0.5` | Of what a stretch lays at most this share is taken away or added to balance the books. |
 
