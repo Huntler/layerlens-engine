@@ -38,7 +38,7 @@ const ASIDE: f32 = 0.3;
 /// A batch is laid anew if its stretches begin with so much more or less plastic in the nozzle than there should be, as a share of what they
 /// lay, and at most so often.
 const WRONG: f32 = 0.03;
-const TIMES: usize = 3;
+const TIMES: usize = 6;
 /// In so many steps the room below a nozzle that is set down in the middle of a path is filled.
 const FILLS: usize = 8;
 /// Of what a stretch lays at most this share is taken away or added to balance the books.
