@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The fluid model uses all cores and does less work per step: it takes well under a tenth of the time. Pieces of the path are followed at
+  the same time; the result is the same with any number of threads.
+- `walls.melt_shrink` is optional now. Without a number, how much the lines of a wall draw on each other follows from the plastic and how
+  each line cools.
+- Fixed: the viscosity was up to 16 % off, and lines dragged differently in −x and −y than in +x and +y.
+
 ## 0.1.0-rc.3
 
 The simulation is a model of the fluid now, not of lines. Correct first: it is slow, and making it faster is the next step.

@@ -277,8 +277,8 @@ pub struct Walls {
     pub tears_at: f32,
     /// Share of the surplus plastic that runs out past the end of a line or a sharp turn.
     pub end_bulge: f32,
-    /// Volume the plastic loses from the nozzle until it sets, as a fraction.
-    pub melt_shrink: f32,
+    /// Volume a line loses while it draws on the lines beside it, as a fraction; none: from the plastic and how each line cools.
+    pub melt_shrink: Option<f32>,
     /// Share of that loss that draws the line beside it sideways, where the layer below holds firmly.
     pub pull_share: f32,
     /// Size of the cells in which heat is followed, in mm.
@@ -287,7 +287,7 @@ pub struct Walls {
 
 impl Default for Walls {
     fn default() -> Self {
-        Self { softness: 1.0, nozzle_push_n_mm: 15.0, tears_at: 0.25, end_bulge: 0.5, melt_shrink: 0.08, pull_share: 0.5, heat_cell_mm: 0.6 }
+        Self { softness: 1.0, nozzle_push_n_mm: 15.0, tears_at: 0.25, end_bulge: 0.5, melt_shrink: None, pull_share: 0.5, heat_cell_mm: 0.6 }
     }
 }
 
@@ -649,6 +649,11 @@ impl SimConfig {
         self.effects.is_neutral()
     }
 
+    /// Whether the lines of a wall draw each other together.
+    pub(crate) fn pulls(&self) -> bool {
+        self.effects.wall_pull * self.walls.melt_shrink.unwrap_or(1.0) > 0.0
+    }
+
     /// Every number of the config, with its range, default and help.
     pub fn parameters() -> &'static [Parameter] {
         params::PARAMETERS
@@ -705,7 +710,7 @@ impl SimConfig {
             "effects.curling" => Some(self.effects.curling),
             "effects.soft_walls" => Some(self.effects.soft_walls),
             "effects.wall_pull" => Some(self.effects.wall_pull),
-            "walls.melt_shrink" => Some(self.walls.melt_shrink),
+            "walls.melt_shrink" => self.walls.melt_shrink,
             "walls.pull_share" => Some(self.walls.pull_share),
             "walls.softness" => Some(self.walls.softness),
             "walls.nozzle_push_n_mm" => Some(self.walls.nozzle_push_n_mm),
@@ -774,7 +779,7 @@ impl SimConfig {
             "effects.curling" => self.effects.curling = v,
             "effects.soft_walls" => self.effects.soft_walls = v,
             "effects.wall_pull" => self.effects.wall_pull = v,
-            "walls.melt_shrink" => self.walls.melt_shrink = v,
+            "walls.melt_shrink" => self.walls.melt_shrink = Some(v),
             "walls.pull_share" => self.walls.pull_share = v,
             "walls.softness" => self.walls.softness = v,
             "walls.nozzle_push_n_mm" => self.walls.nozzle_push_n_mm = v,

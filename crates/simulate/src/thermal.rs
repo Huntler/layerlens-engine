@@ -8,7 +8,7 @@
 use layerlens_toolpath::MachineState;
 use rayon::prelude::*;
 
-use crate::cooling::{self, FILM, Fresh};
+use crate::cooling::{self, Cooled, FILM, Fresh};
 use crate::heat::{FAN, STILL};
 use crate::materials::MaterialProps;
 use crate::nozzle::spreads;
@@ -440,6 +440,9 @@ pub(crate) struct Seam {
     step: f32,
     /// Degree of welding, 0 to 1.
     bonds: [f32; Seam::POINTS],
+    /// Volume the line loses from where strain begins to freeze in ([`cooling::Cooled::relaxes_c`]) until it sets, as a share, with what
+    /// crystals add. What it loses before that is made up for by the melt, which still flows.
+    shrinks: [f32; Seam::POINTS],
 }
 
 impl Seam {
@@ -448,26 +451,38 @@ impl Seam {
     /// `tau`: how fast the whole line cools, s.
     pub fn new(material: &MaterialProps, melt_c: f32, air_c: f32, height: f32, tau: f32) -> Self {
         let step = (melt_c - air_c).max(1.0) / (Self::POINTS - 1) as f32;
-        let bonds = std::array::from_fn(|k| weld(material, melt_c, air_c + step * k as f32, air_c, height, tau));
-        Seam { from: air_c, step, bonds }
+        let cooled: [Cooled; Self::POINTS] = std::array::from_fn(|k| cool(material, melt_c, air_c + step * k as f32, air_c, height, tau));
+        let lost = |c: &Cooled| {
+            let crystals = material.polymer.crystals.map_or(0.0, |x| 3.0 * x.shrinks * c.crystals);
+            (1.0 - material.swollen(material.set_temp_c) / material.swollen(c.relaxes_c) + crystals).max(0.0)
+        };
+        Seam { from: air_c, step, bonds: cooled.map(|c| c.bond), shrinks: cooled.map(|c| lost(&c)) }
     }
 
     pub fn bond(&self, below_c: f32) -> f32 {
+        self.of(&self.bonds, below_c)
+    }
+
+    pub fn shrinks(&self, below_c: f32) -> f32 {
+        self.of(&self.shrinks, below_c)
+    }
+
+    fn of(&self, table: &[f32; Self::POINTS], below_c: f32) -> f32 {
         let at = ((below_c - self.from) / self.step).clamp(0.0, (Self::POINTS - 1) as f32);
         let k = (at as usize).min(Self::POINTS - 2);
-        self.bonds[k] + (self.bonds[k + 1] - self.bonds[k]) * (at - k as f32)
+        table[k] + (table[k + 1] - table[k]) * (at - k as f32)
     }
 }
 
-/// Follows a line of `melt_c` on plastic of `below_c` through its height ([`cooling::cool`]) and gives how well it welds. The
+/// Follows a line of `melt_c` on plastic of `below_c` through its height ([`cooling::cool`]). The
 /// line as a whole cools in `tau` seconds, which is taken off evenly across it: as a loss at its sides.
-fn weld(material: &MaterialProps, melt_c: f32, below_c: f32, air_c: f32, height: f32, tau: f32) -> f32 {
+fn cool(material: &MaterialProps, melt_c: f32, below_c: f32, air_c: f32, height: f32, tau: f32) -> Cooled {
     // Any width gives the same, as the loss at the sides is taken to match it.
     let width = 2.0 * height;
     // ρ·c·w/(2τ), with g/cm³ · J/(g·K) · mm as 10³ J/(m²·K).
     let side_w = material.density_g_cm3 * material.heat_capacity_j_gk * width * 1e3 / (2.0 * tau);
     let line = Fresh { film_c: [melt_c; FILM], below_c, height_mm: height, width_mm: width, air_c, top_w: 0.0, side_w, buried_s: f32::INFINITY };
-    cooling::cool(material, &line).bond
+    cooling::cool(material, &line)
 }
 
 #[cfg(test)]
@@ -476,6 +491,17 @@ mod tests {
     use crate::materials::{ABS, PA, PLA};
 
     const COLD: Around = Around { bed_c: 25.0, air_c: 25.0, closed: false };
+
+    #[test]
+    fn a_line_shrinks_as_its_melt_does() {
+        for (name, m) in [("PLA", PLA), ("ABS", ABS), ("PA", PA)] {
+            let seam = Seam::new(&m, m.nozzle_c, 25.0, 0.2, 1.0);
+            let [cold, hot] = [25.0, m.set_temp_c].map(|t| seam.shrinks(t));
+            let all = 1.0 - m.swollen(m.set_temp_c) / m.swollen(m.nozzle_c) + m.polymer.crystals.map_or(0.0, |c| 3.0 * c.shrinks);
+            println!("{name}: {cold:.3} on cold plastic, {hot:.3} on soft plastic, at most {all:.3}");
+            assert!(cold > 0.04 && cold < all && hot > 0.04 && hot < all, "{name}: {cold} {hot} {all}");
+        }
+    }
 
     /// The complementary error function (Abramowitz and Stegun 7.1.26).
     fn erfc(x: f32) -> f32 {

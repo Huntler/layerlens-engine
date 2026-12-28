@@ -1,7 +1,7 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-295 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+308 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
 
 ## `channel.rs`
@@ -57,13 +57,16 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `MOUTH` | `0.5` | Above the bore there is no face but melt that moves along: it acts like a face this much further up, in radii of the bore, in the middle (estimated; the pressure there is nearly even in any case). |
 | `YIELDS` | `2e7` | More pressure than this the plastic around does not hold, Pa: it yields, and the nozzle and the part give way (yield strength of warm plastics, typical). The melt that then does not fit stays where it is, thicker than the gap. |
 | `SLIPS` | `1e6` | More shear stress than this a melt does not carry, Pa: it slips on the wall (from 0.1 to 0.5 MPa on, Hatzikiriakos 2012; higher here because the thinning of the viscosity has part of it already). |
-| `ROUNDS` | `60` | Rounds of the pressure solver in a step, its over-relaxation, and the share of the flow by which it may be wrong. |
-| `OVER` | `1.6` | Rounds of the pressure solver in a step, its over-relaxation, and the share of the flow by which it may be wrong. |
-| `EXACT` | `2e-3` | Rounds of the pressure solver in a step, its over-relaxation, and the share of the flow by which it may be wrong. |
-| `HEATS` | `5` | Rounds of the solver for the heat in a step. |
+| `ROUNDS` | `100` | Rounds of the pressure solver in a step, and the share of the flow by which it may be wrong. |
+| `EXACT` | `2e-3` | Rounds of the pressure solver in a step, and the share of the flow by which it may be wrong. |
+| `REACH` | `0.985` | How much of an error in the pressure is left after a plain round, squared: it takes many to reach the edges of the face. Sets by how much the rounds overdo their steps. |
+| `HEATS` | `8` | Rounds of the solver for the heat in a step, and the change of a temperature in a round, K, below which it is done. |
+| `STILL` | `1.0` | Rounds of the solver for the heat in a step, and the change of a temperature in a round, K, below which it is done. |
 | `SLOWEST` | `0.1` | Slowest shear the viscosity is looked up for, 1/s, and the stiffest a skin gets, Pa·s: more changes nothing. |
 | `STIFFEST` | `1e8` | Slowest shear the viscosity is looked up for, 1/s, and the stiffest a skin gets, Pa·s: more changes nothing. |
+| `RATE` | `100.0` | Shear rate from which the viscosity is found where a path begins, 1/s. |
 | `TABLE` | `[0.0, 420.0]` | Coldest and hottest temperature of the table of viscosities, °C. |
+| `PAD` | `2` | Rows of empty cells above and below the window, so that every cell has neighbours. |
 
 ## `flow.rs`
 
@@ -104,6 +107,12 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `NEUTRAL_SPEED` | `120.0` | Speed at which a surface has its neutral gloss, mm/s (estimated). |
 | `REACH` | `10.0` | How far in from its edge a layer still shrinks against the one it is fused to, mm (estimated). |
 | `BED_C` | `60.0` | Temperatures to take when the file names none, °C. |
+
+## `lanes.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `WIDE` | `8` | Numbers in a lane. |
 
 ## `lay.rs`
 
@@ -195,19 +204,33 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 
 | Name | Value | What it is, unit, source |
 |---|---|---|
-| `FLOOR` | `0.3` | Melt that sticks out over an edge by this much of a layer makes a floor for the next one. |
-| `EVENS` | `6.0` | The pressure below the nozzle acts back on the melt in it evened out over this many cells: the grid makes it flicker. |
 | `TESTS` | `8.0` | A test line that long says what pressure a printer is tuned for, in bores. |
 | `WIDEST` | `2.5` | So many times as wide as planned a line gets at most. At a sharp turn all that was pushed out of it is nearest to one point: it goes on along the line instead. |
 | `EVENLY` | `1.0` | Over this length what a cross-section has too much is taken off the next ones, mm. |
 | `LEAST` | `0.05` | At least this share of a line stays when the nozzle ploughs through it: the trace is still there. |
-| `BEHIND` | `0.75` | A place of a line is measured once the nozzle's face has been this far away from it, mm: half a line, the edge of the window in which the melt is followed, and the length over which a cross-section is taken. |
+| `BATCH` | `6000` | Pieces of lines that are planned before their melt is followed. |
+| `LEARNS` | `0.5` | How much of what the melt did in a batch counts for what to expect of the next, against all before. |
 
 ## `process/land.rs`
 
 | Name | Value | What it is, unit, source |
 |---|---|---|
 | `SIDE` | `64` | Cells along a side of a tile. |
+
+## `process/stretch.rs`
+
+| Name | Value | What it is, unit, source |
+|---|---|---|
+| `LONG` | `4.0` | Length of a stretch, mm, and how much earlier it begins. |
+| `EARLY` | `1.5` | Length of a stretch, mm, and how much earlier it begins. |
+| `NEAR` | `1.2` | Plastic further away than this, mm, does not matter to a line: beyond the nozzle's face and half a line. |
+| `FLOOR` | `0.3` | Melt that sticks out over an edge by this much of a layer makes a floor for the next one. |
+| `EVENS` | `6.0` | The pressure below the nozzle acts back on the melt in it evened out over this many cells: the grid makes it flicker. |
+| `ASIDE` | `0.3` | The push of the melt and of the wall moves the nozzle aside by no more than this, mm. |
+| `WRONG` | `0.03` | A batch is laid anew if its stretches begin with so much more or less plastic in the nozzle than there should be, as a share of what they lay, and at most so often. |
+| `TIMES` | `6` | A batch is laid anew if its stretches begin with so much more or less plastic in the nozzle than there should be, as a share of what they lay, and at most so often. |
+| `FILLS` | `8` | In so many steps the room below a nozzle that is set down in the middle of a path is filled. |
+| `MOST` | `0.5` | Of what a stretch lays at most this share is taken away or added to balance the books. |
 
 ## `process/trail.rs`
 

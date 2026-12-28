@@ -372,7 +372,8 @@ pub const PARAMETERS: &[Parameter] = &[
         min: 0.0,
         max: 0.2,
         default: 0.08,
-        help: "Volume the plastic loses from the nozzle until it sets, as a fraction; more draws wall lines further in where the lines beside them are still hot.",
+        help: "Volume a line loses while it draws on the lines beside it, as a fraction; null takes it from the plastic and how each line cools. \
+               More draws wall lines further in where the lines beside them are still hot.",
     },
     Parameter {
         path: "walls.pull_share",

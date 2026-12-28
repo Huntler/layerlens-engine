@@ -42,7 +42,7 @@ const DEFAULT_JSON: &str = r#"{
     "acceleration": null,
     "corner_velocity": null
   },
-  "walls": { "softness": 1, "nozzle_push_n_mm": 15, "tears_at": 0.25, "end_bulge": 0.5, "melt_shrink": 0.08, "pull_share": 0.5, "heat_cell_mm": 0.6 },
+  "walls": { "softness": 1, "nozzle_push_n_mm": 15, "tears_at": 0.25, "end_bulge": 0.5, "melt_shrink": null, "pull_share": 0.5, "heat_cell_mm": 0.6 },
   "air": { "part_fan_m_s": 3, "side_fan_m_s": 1.5, "chamber_fan_m_s": 0.2, "holds_from": 0.3, "link_mm": 0.5 },
   "fluid": { "face": 2.5, "melt_zone_mm": null, "cells": 8 },
   "materials": { "PLA": { "oozing": 1.0 } },

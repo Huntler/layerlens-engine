@@ -405,14 +405,16 @@ impl State<'_> {
             self.open(plain, at.0);
         }
         self.advance_heat(m, segment);
-        let hot = Hot {
+        let mut hot = Hot {
             melt_c,
             base_c: self.air.base(segment.z_top),
             set_c: material.set_temp_c,
             tau: cooling_s(material, w, h, fan),
             glows: super::GLOWS / (material.density_g_cm3 * material.heat_capacity_j_gk * 1e-3),
+            shrinks: 0.0,
         };
         let seam = self.seam(segment.filament, material, &hot, h);
+        hot.shrinks = self.shrinks(seam, segment);
         let late = self.gives_way(&way);
         let (marks, from, heat) = self.lay(&way, material, &hot, (on, at.1, late), plan);
         (self.last, self.idle) = (m, 0.0);
@@ -547,7 +549,7 @@ impl State<'_> {
         // Infill is braced by its own crossings, and what hangs curls instead.
         let wall = matches!(segment.feature, Feature::OuterWall | Feature::InnerWall) && way.layer > 0;
         let softness = if wall { cfg.effects.soft_walls * walls.softness } else { 0.0 };
-        let pulled = wall && cfg.effects.wall_pull * walls.melt_shrink > 0.0;
+        let pulled = wall && cfg.pulls();
         self.pull = self.pull.filter(|_| pulled && on);
         let curls = cfg.effects.curling * material.expansion_per_k * (material.set_temp_c - self.air.air_c).max(0.0);
         let every = ((FEELS / ds) as usize).max(1);

@@ -391,6 +391,8 @@ struct Hot {
     tau: f32,
     /// Heat the hot end adds from above, mm³·K per second.
     glows: f32,
+    /// Volume it loses while it draws on the lines beside it, as a share.
+    shrinks: f32,
 }
 
 /// A look at a line while it is laid: how far along the segment, where its middle is, and its cross-section.
@@ -700,7 +702,7 @@ pub(crate) fn run(
     let mut watch = Watch::new(cancel, progress, show, plain.layers.len(), whole);
     watch.all = passes.iter().map(|p| p.lines.len() as f64).sum();
     let (mut state, mut plan) = rayon::join(|| State::new(job, &plain), || Plan::new(job, &plain, &passes));
-    let pulls = job.cfg.effects.wall_pull * job.cfg.walls.melt_shrink > 0.0;
+    let pulls = job.cfg.pulls();
     let mut next = 0usize;
     for (n, pass) in passes.iter().enumerate() {
         watch.layer = pass.layer;
@@ -1040,7 +1042,7 @@ impl<'a> State<'a> {
             // What hangs curls instead.
             let [left, right] = if held < 0.8 { [0.0; 2] } else { self.beside(xy, dir, [top, w, h], time, hot, plan) };
             // Firm plastic below holds the foot of the line, soft plastic lets all of it go.
-            wants = self.job.cfg.effects.wall_pull * walls.melt_shrink * mix(walls.pull_share, 1.0, soft) * (left - right);
+            wants = self.job.cfg.effects.wall_pull * hot.shrinks * mix(walls.pull_share, 1.0, soft) * (left - right);
         }
         let now = if self.pull.is_none() { wants } else { was + (wants - was) * (1.0 - (-ds / STIFF).exp()) };
         self.pull = Some((wants, now));
@@ -1119,14 +1121,16 @@ impl<'a> State<'a> {
             self.tip.stored = rest + seams * (self.tip.stored.max(rest - DROOLS * self.tip.full) - rest);
         }
         self.advance_heat(m, segment);
-        let hot = Hot {
+        let mut hot = Hot {
             melt_c,
             base_c: self.air.base(segment.z_top),
             set_c: material.set_temp_c,
             tau: cooling_s(material, w, h, fan),
             glows: GLOWS / (material.density_g_cm3 * material.heat_capacity_j_gk * 1e-3),
+            shrinks: 0.0,
         };
         let seam = self.seam(segment.filament, material, &hot, h);
+        hot.shrinks = self.shrinks(seam, segment);
 
         // The melt between nozzle and part drags the part along, which gives way the more the taller and thinner it is.
         let drags = 2e-6 * film * self.tip.pressure(flow) * w * h;
@@ -1161,7 +1165,7 @@ impl<'a> State<'a> {
         let (mut yields, mut push) = (Yields::default(), 0.0f32);
         let every = ((FEELS / ds) as usize).max(1);
         let mut spare = [0.0f32; 2];
-        let pulled = wall && at.0 > 0 && cfg.effects.wall_pull * walls.melt_shrink > 0.0;
+        let pulled = wall && at.0 > 0 && cfg.pulls();
         self.pull = self.pull.filter(|_| pulled && on.is_some());
         // How much this line will shrink once it has set.
         let curls = cfg.effects.curling * material.expansion_per_k * (material.set_temp_c - self.air.air_c).max(0.0);
@@ -1342,6 +1346,13 @@ impl<'a> State<'a> {
             .entry(key)
             .or_insert_with(|| Seam::new(material, melt_c * STEPS[0], air_c * STEPS[1], (height * STEPS[2]).max(0.05), (slow * STEPS[3]).exp()));
         key
+    }
+
+    /// How much of its volume a line loses while it draws on others, on plastic as warm as below its middle.
+    fn shrinks(&self, seam: (u8, [i32; 4]), segment: &Segment) -> f32 {
+        let middle = [0.5 * (segment.a[0] + segment.b[0]), 0.5 * (segment.a[1] + segment.b[1]), (segment.z_top - segment.height - 0.05).max(0.0)];
+        let known = || self.seams.get(&seam).map_or(0.0, |s| s.shrinks(self.warm.at(middle)));
+        self.job.cfg.walls.melt_shrink.unwrap_or_else(known)
     }
 
     /// Lays the heat of `volume` mm³ on the point `under` it. Gives how warm the plastic there still was, °C.
