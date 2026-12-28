@@ -472,25 +472,20 @@ impl Film {
             return;
         }
         let n = self.n as i32;
-        // Cells that have a place in the window after it has moved by so much.
-        let stays = |k: usize, by: i32| (0..n).contains(&(k as i32 + by));
+        // The cells of a row that have no place in the window once it has moved by so much, from left to right.
+        let goes = |y: usize, by: [i32; 2]| {
+            let stays = if (0..n).contains(&(y as i32 + by[1])) { (-by[0]).clamp(0, n)..(n - by[0]).clamp(0, n) } else { 0..0 };
+            (0..stays.start).chain(stays.end..n).map(|x| x as usize)
+        };
         for y in 0..self.n {
-            for x in 0..self.n {
-                if !(stays(x, -by[0]) && stays(y, -by[1])) {
-                    self.leave(x, y, left);
-                }
-            }
+            goes(y, by.map(|b| -b)).for_each(|x| self.leave(x, y, left));
         }
         self.mid = to;
         if by.iter().all(|b| b.abs() < n) {
             self.shift(by);
         }
         for y in 0..self.n {
-            for x in 0..self.n {
-                if !(stays(x, by[0]) && stays(y, by[1])) {
-                    self.fresh(x, y, ground);
-                }
-            }
+            goes(y, by).for_each(|x| self.fresh(x, y, ground));
         }
     }
 
