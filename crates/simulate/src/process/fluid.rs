@@ -4,7 +4,7 @@
 //!
 //! It goes in three steps. The lines of a few paths are planned one after the other: what the feeder and the heat do, with the pressure below
 //! the nozzle that the lines before had. Then their melt is followed, in many places at once ([`stretch`]). At last the lines are
-//! measured, one after the other again. A path that hangs is the last one of its batch: it falls before the next one begins.
+//! measured, one after the other again, and what hangs falls. A path that comes near a place where something may fall begins the next batch.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,6 +39,10 @@ const LEAST: f32 = 0.05;
 /// the most with it, which take about a gigabyte.
 const BATCH: usize = 24_000;
 const MOST: usize = 400_000;
+/// Where a path hangs, something may fall within this distance, mm.
+const FALLS: f32 = 4.0;
+/// These places are kept so far apart, mm. A path that hangs this near to its end leaves a strand on the nozzle.
+const APART: f32 = 1.0;
 /// How much of what the melt did in a batch counts for what to expect of the next, against all before.
 const LEARNS: f32 = 0.5;
 
@@ -84,8 +88,9 @@ struct Route {
     /// Its first line and its first piece.
     line: usize,
     piece: usize,
-    /// Something of it lies on air.
-    hangs: bool,
+    /// Where something of it may fall, and whether that is so at its end: then the nozzle takes a strand along.
+    falls: Vec<[f32; 2]>,
+    drags: bool,
     /// Its layer, and what the falling has to know.
     layer: usize,
     melt: [f32; 2],
@@ -120,6 +125,8 @@ pub(super) struct Flowing<'a> {
     steps: Vec<[f32; 2]>,
     /// Where the path was when its last line ended.
     tail: Option<[f32; 2]>,
+    /// Where the last path ended.
+    left: Option<[f32; 2]>,
     /// What is planned: the lines, for the melt and for the beads, their pieces, the paths, and the stretches the paths are cut into.
     lines: Vec<Line<'a>>,
     pending: Vec<Pending>,
@@ -156,6 +163,7 @@ impl Flowing<'_> {
             ended: None,
             steps: Vec::new(),
             tail: None,
+            left: None,
             lines: Vec::new(),
             pending: Vec::new(),
             pieces: Vec::new(),
@@ -260,6 +268,21 @@ impl Flowing<'_> {
         }
         self.learn(&done);
         Some((done, trails))
+    }
+
+    /// Whether a path of these lines stays away from all that may still fall.
+    pub fn clear<'s>(&self, lines: impl Iterator<Item = &'s Segment>) -> bool {
+        let mut places = self.routes.iter().flat_map(|r| &r.falls).peekable();
+        if places.peek().is_none() {
+            return true;
+        }
+        let far = FALLS + 0.5 * APART;
+        let places: HashSet<[i32; 2]> = places.map(|p| cell_of(far, *p)).collect();
+        let near = |p: [f32; 2]| {
+            let c = cell_of(far, p);
+            (-1..=1).any(|y| (-1..=1).any(|x| places.contains(&[c[0] + x, c[1] + y])))
+        };
+        lines.into_iter().all(|l| !between(l.a, l.b).any(near))
     }
 
     /// Whether enough is planned to be laid at the same time.
@@ -380,8 +403,16 @@ struct Way<'a> {
 }
 
 impl State<'_> {
-    /// Plans one line, which [`State::line`] would lay at once.
-    pub(super) fn flow_line(&mut self, m: usize, segment: &Segment, plain: &Bead, at: (usize, f32), plan: &Plan, watch: &mut Watch) {
+    /// Plans one line, which [`State::line`] would lay at once. `clear`: whether its path stays away from what may still fall.
+    pub(super) fn flow_line(
+        &mut self,
+        m: usize,
+        segment: &Segment,
+        plain: &Bead,
+        at: (usize, f32),
+        (plan, clear): (&Plan, &dyn Fn(&Flowing) -> bool),
+        watch: &mut Watch,
+    ) {
         let job = self.job;
         let (mv, p) = (&job.motion.moves[m], &job.plan[m]);
         let d = [segment.b[0] - segment.a[0], segment.b[1] - segment.a[1]];
@@ -392,10 +423,8 @@ impl State<'_> {
         let on = self.flowing.as_ref().is_some_and(|f| f.tail.is_some_and(goes_on));
         if !on {
             self.ends_path();
-            // What hangs falls before anything else is laid.
-            if self.flowing.as_ref().is_some_and(|f| f.full() || f.routes.last().is_some_and(|r| r.hangs))
-                || self.fall.as_ref().is_some_and(|f| f.carries())
-            {
+            // What hangs falls before anything is laid near it.
+            if self.flowing.as_ref().is_some_and(|f| f.full() || !clear(f)) {
                 self.settle(at.0, watch);
             }
             self.scar = self.scars(plain, at.0, m);
@@ -423,7 +452,7 @@ impl State<'_> {
         let flow = p.vc * way.per_mm;
         let (melt_c, _) = self.push(m, job.air.nozzle(state, material), flow, [w, h]);
         if !on {
-            self.open(plain, at.0);
+            self.open(plain, at.0, segment.a);
         }
         self.advance_heat(m, segment);
         let mut hot = Hot {
@@ -493,7 +522,7 @@ impl State<'_> {
             self.cuts(true);
         }
         if let Some(f) = &mut self.flowing {
-            f.tail = None;
+            f.left = f.tail.take().or(f.left);
         }
     }
 
@@ -522,12 +551,16 @@ impl State<'_> {
     }
 
     /// A path begins: what is still under pressure from before shows as a thick or a thin start.
-    fn open(&mut self, plain: &Bead, layer: usize) {
+    fn open(&mut self, plain: &Bead, layer: usize, at: [f32; 2]) {
         let (rest, now) = (self.rest, self.tip);
         let seams = if plain.flags & SEAM != 0 { self.job.cfg.effects.seams } else { 1.0 };
         let fresh = std::mem::take(&mut self.fresh);
         let (melt, air, before) = ([self.thick, self.melt_c], self.air, self.last);
+        let carries = self.fall.as_ref().is_some_and(|f| f.carries());
         let Some(f) = &mut self.flowing else { return };
+        // A strand on the nozzle is dropped somewhere on the way.
+        let drags = f.routes.last().map_or(carries, |r| r.drags);
+        let falls = f.left.filter(|_| drags).map_or(Vec::new(), |from| between(from, at).collect());
         // Before the first path there is what should be.
         let (tip, pushed) = f.ended.unwrap_or((super::Tip { stored: rest, ..now }, self.pushed));
         // Pressure advance has pulled back on the way what it had pushed, so that has not run out.
@@ -535,7 +568,7 @@ impl State<'_> {
             Travel { tip, steps: std::mem::take(&mut f.steps), rest, fresh, seams, pulled: self.pushed - pushed, drop: super::DROOLS * now.full };
         let [stored, out] = travel.after(tip.stored);
         self.tip.stored = stored;
-        f.routes.push(Route { line: f.pending.len(), piece: f.pieces.len(), hangs: false, layer, melt, air, long: 0.0, travel, out, before });
+        f.routes.push(Route { line: f.pending.len(), piece: f.pieces.len(), falls, drags: false, layer, melt, air, long: 0.0, travel, out, before });
     }
 
     /// How far the nozzle is off where it should be, mm: the melt drags the part along, and the belts have play.
@@ -579,7 +612,7 @@ impl State<'_> {
         self.pull = self.pull.filter(|_| pulled && on);
         let curls = cfg.effects.curling * material.expansion_per_k * (material.set_temp_c - self.air.air_c).max(0.0);
         let every = ((FEELS / ds) as usize).max(1);
-        let (mut yields, mut push, mut hangs) = (Yields::default(), 0.0f32, false);
+        let (mut yields, mut push, mut hangs) = (Yields::default(), 0.0f32, None::<[f32; 2]>);
         let (mut heat, mut soft, mut bumps) = (0.0f32, 0.0f32, [0.0, f32::INFINITY]);
 
         let start = off(way.ends[0]);
@@ -597,7 +630,14 @@ impl State<'_> {
             let xy = place(0.5 * (fa + fb), [marks[k].off[0] - leans[0], marks[k].off[1] - leans[1]]);
             let room = self.room(xy, dir, way.top, w, h);
             self.hangs |= room.held < 0.8;
-            hangs |= room.held < 0.8;
+            if room.held < 0.8 {
+                hangs = Some(xy);
+                if let Some(r) = self.flowing.as_mut().and_then(|f| f.routes.last_mut())
+                    && r.falls.last().is_none_or(|p| (p[0] - xy[0]).hypot(p[1] - xy[1]) >= APART)
+                {
+                    r.falls.push(xy);
+                }
+            }
             let looks = k % every == 0 || k + 1 == n;
             if softness > 0.0 && looks {
                 (yields, push) = self.softens([xy[0], xy[1], (way.top - h - 0.05).max(0.0)], room.held, material, softness);
@@ -652,7 +692,7 @@ impl State<'_> {
             self.cuts(false);
         }
         if let Some(r) = self.flowing.as_mut().and_then(|f| f.routes.last_mut()) {
-            (r.long, r.hangs) = (s, r.hangs | hangs);
+            (r.long, r.drags) = (s, hangs.is_some_and(|p| (p[0] - at[0]).hypot(p[1] - at[1]) < APART));
         }
         if bumps[0] > 0.0 {
             let middle = [0.5 * (segment.a[0] + segment.b[0]), 0.5 * (segment.a[1] + segment.b[1]), way.top];
@@ -910,7 +950,48 @@ impl State<'_> {
     }
 }
 
+/// Points on the way from one to another, no further than [`APART`] from each other.
+fn between(a: [f32; 2], b: [f32; 2]) -> impl Iterator<Item = [f32; 2]> {
+    let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / APART).ceil().max(1.0) as usize;
+    (0..=n).map(move |k| [0, 1].map(|i| mix(a[i], b[i], k as f32 / n as f32)))
+}
+
 /// The cell of the landscape a point lies in.
 fn cell_of(size: f32, p: [f32; 2]) -> [i32; 2] {
     p.map(|v| (v / size).floor() as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(falls: Vec<[f32; 2]>) -> Route {
+        let tip = crate::process::Tip::new(5.0, 10.0);
+        let travel = Travel { tip, steps: Vec::new(), rest: 0.0, fresh: false, seams: 1.0, pulled: 0.0, drop: 0.0 };
+        let air = Air { bed_c: 60.0, air_c: 25.0, nozzle_c: None };
+        Route { line: 0, piece: 0, falls, drags: false, layer: 0, melt: [0.4, 200.0], air, long: 0.0, travel, out: 0.0, before: 0 }
+    }
+
+    /// The ends of a path may be far from what hangs while its middle goes right through below it.
+    #[test]
+    fn only_a_path_that_stays_away_from_what_may_fall_is_laid_with_it() {
+        let line = |a: [f32; 2], b: [f32; 2]| Segment {
+            a,
+            b,
+            width: 0.42,
+            z_top: 0.2,
+            height: 0.2,
+            filament: 0,
+            feature: Feature::OuterWall,
+            seam_start: false,
+        };
+        let clear = |f: &Flowing, a, b| f.clear([line(a, b)].iter());
+        let mut f = Flowing::new(0.4, 2.5, 8);
+        f.routes.push(route(Vec::new()));
+        assert!(clear(&f, [0.0, 0.0], [1.0, 0.0]), "nothing hangs");
+        f.routes.push(route(between([0.0, 0.0], [10.0, 0.0]).collect()));
+        assert!(!clear(&f, [5.0, -30.0], [5.0, 30.0]), "it goes through");
+        assert!(!clear(&f, [0.0, FALLS - 0.1], [10.0, FALLS - 0.1]), "it is near");
+        assert!(clear(&f, [0.0, 3.0 * FALLS], [10.0, 3.0 * FALLS]), "it is far");
+    }
 }

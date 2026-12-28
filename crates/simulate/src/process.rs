@@ -678,6 +678,16 @@ fn passes(paths: &Toolpaths, motion: &Motion, plain: &BeadPrint) -> Vec<Pass> {
     out
 }
 
+/// The lines of the path that begins with the first of these.
+fn path_of<'a>(lines: &'a [[u32; 3]], segments: &'a [Segment], plain: &'a BeadPrint) -> impl Iterator<Item = &'a Segment> {
+    let goes_on = |two: &[[u32; 3]]| {
+        let [a, b] = [two[0], two[1]].map(|l| &segments[l[1] as usize]);
+        plain.beads[two[1][2] as usize].flags & SEAM == 0 && (a.b[0] - b.a[0]).hypot(a.b[1] - b.a[1]) < 1e-3
+    };
+    let count = 1 + lines.windows(2).take_while(|two| goes_on(two)).count();
+    lines[..count.min(lines.len())].iter().map(|l| &segments[l[1] as usize])
+}
+
 /// How much of a line's end is free for plastic to run out: all of it where nothing follows or the line turns
 /// back, half of it at a right angle.
 fn ends(line: &Segment, next: Option<&Segment>) -> f32 {
@@ -721,7 +731,8 @@ pub(crate) fn run(
             let segments = &job.paths.layers[pass.layer].segments;
             let ends = ends(&segments[i as usize], pass.lines.get(k + 1).map(|n| &segments[n[1] as usize]));
             if state.flowing.is_some() {
-                state.flow_line(m, &segments[i as usize], &plain.beads[bead as usize], (pass.layer, ends), &plan, &mut watch);
+                let clear = |f: &fluid::Flowing| f.clear(path_of(&pass.lines[k..], segments, &plain));
+                state.flow_line(m, &segments[i as usize], &plain.beads[bead as usize], (pass.layer, ends), (&plan, &clear), &mut watch);
             } else {
                 state.line(m, &segments[i as usize], &plain.beads[bead as usize], (pass.layer, ends), &plan, &mut watch);
             }

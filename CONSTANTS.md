@@ -1,7 +1,7 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-312 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+314 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
 
 ## `channel.rs`
@@ -210,6 +210,8 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `LEAST` | `0.05` | At least this share of a line stays when the nozzle ploughs through it: the trace is still there. |
 | `BATCH` | `24_000` | Pieces of lines that are planned before their melt is followed, without the longest path: that one alone would keep few cores busy. And the most with it, which take about a gigabyte. |
 | `MOST` | `400_000` | Pieces of lines that are planned before their melt is followed, without the longest path: that one alone would keep few cores busy. And the most with it, which take about a gigabyte. |
+| `FALLS` | `4.0` | Where a path hangs, something may fall within this distance, mm. |
+| `APART` | `1.0` | These places are kept so far apart, mm. A path that hangs this near to its end leaves a strand on the nozzle. |
 | `LEARNS` | `0.5` | How much of what the melt did in a batch counts for what to expect of the next, against all before. |
 
 ## `process/land.rs`
