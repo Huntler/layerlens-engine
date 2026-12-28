@@ -42,6 +42,9 @@ const WALL: f32 = 30.0;
 const NEAR: f32 = 1.2;
 /// Melt that sticks out over an edge by this much of a layer makes a floor for the next one.
 const FLOOR: f32 = 0.3;
+/// A step of the nozzle is at most a cell long, and in the lines of large fields so many: two steps for a piece in place of three. Anywhere
+/// else it would show: seams get flat and thin walls lumpy.
+const STRIDE: f32 = 1.3;
 /// The pressure below the nozzle acts back on the melt in it evened out over this many cells: the grid makes it flicker.
 const EVENS: f32 = 6.0;
 /// The push of the melt and of the wall moves the nozzle aside by no more than this, mm.
@@ -111,10 +114,18 @@ pub(super) struct Line<'a> {
 }
 
 impl Line<'_> {
+    fn is_wall(&self) -> bool {
+        [Feature::OuterWall, Feature::InnerWall].map(|f| f as u8).contains(&self.kind.0)
+    }
+
     /// Whether it is to be cut as a long one.
     fn is_long(&self) -> bool {
-        let wall = [Feature::OuterWall, Feature::InnerWall].map(|f| f as u8).contains(&self.kind.0);
-        self.long >= if wall { WALL } else { FIELD }
+        self.long >= if self.is_wall() { WALL } else { FIELD }
+    }
+
+    /// The longest step of the nozzle on it, in cells.
+    fn stride(&self) -> f32 {
+        if self.is_long() && !self.is_wall() { STRIDE } else { 1.0 }
     }
 
     /// How deep the melt can reach below the nozzle, mm.
@@ -873,7 +884,7 @@ impl<'a> Laying<'a> {
         self.film.face.metal_c = line.metal_c;
         let d = [to[0] - self.at[0], to[1] - self.at[1]];
         let far = (d[0] * d[0] + d[1] * d[1]).sqrt();
-        let count = (far / self.film.cell).ceil().max(1.0);
+        let count = (far / (line.stride() * self.film.cell)).ceil().max(1.0);
         let dt = (takes / count).max(1e-6);
         let volume = cold * material.swollen(line.melt_c) / count;
         let dir = if far > MIN_LEN { [d[0] / far, d[1] / far] } else { line.dir };

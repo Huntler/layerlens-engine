@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::clamp;
+use crate::lanes::{F8, WIDE};
 use crate::params;
 use crate::polymer::{self, Polymer};
 
@@ -49,6 +50,29 @@ impl MaterialProps {
     pub(crate) fn heat_at(&self, temp: f32) -> f32 {
         let melt = ((temp - self.set_temp_c) / (2.0 * STEPS) + 0.5).clamp(0.0, 1.0);
         self.heat_capacity_j_gk * (self.polymer.cold_heat + (1.0 - self.polymer.cold_heat) * melt)
+    }
+
+    /// [`Self::heat_at`] for eight at a time.
+    #[inline(always)]
+    pub(crate) fn heat_at_all(&self, temp: F8) -> F8 {
+        let (all, one) = (F8::all, F8::all(1.0));
+        let melt = ((temp - all(self.set_temp_c)) / all(2.0 * STEPS) + all(0.5)).max(F8::ZERO).min(one);
+        all(self.heat_capacity_j_gk) * (all(self.polymer.cold_heat) + all(1.0 - self.polymer.cold_heat) * melt)
+    }
+
+    /// [`Self::across`] for eight at a time.
+    #[inline(always)]
+    pub(crate) fn across_all(&self, temp: F8, to: F8, capacity: F8) -> F8 {
+        let (set, steps) = (F8::all(self.set_temp_c), F8::all(STEPS));
+        let (was, is) = (temp - set, to - set);
+        let on = was.min(is).lt(steps).and(was.max(is).gt(-steps));
+        let mut out = to;
+        if on.any() {
+            for k in 0..WIDE {
+                out.0[k] = self.across(temp.0[k], to.0[k], capacity.0[k]);
+            }
+        }
+        out
     }
 
     /// Heat in a gram against that at the softening temperature, J/g.

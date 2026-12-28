@@ -13,6 +13,7 @@ use rayon::prelude::*;
 
 use crate::config::SimConfig;
 use crate::heat::Air;
+use crate::lanes::{F8, WIDE, fast};
 use crate::materials::MaterialProps;
 
 /// Smallest cell, mm; it grows until the print has no more than so many.
@@ -36,6 +37,8 @@ const ROUNDS: usize = 6;
 /// The solver stops at this share of the load, or after so many steps.
 const EXACT: f64 = 2e-3;
 const STEPS: usize = 260;
+/// Nodes that a thread takes at least.
+const SHARE: usize = 512;
 /// A foot that has lost this share of its contact is worth a word.
 const LETS: f32 = 0.05;
 /// Beads longer than this are cut where the print bends, if a straight one would be off by more than the tolerance, mm.
@@ -144,13 +147,127 @@ pub(crate) struct Bent {
     shrunk: (f32, [f32; 2]),
 }
 
+/// The nodes and cells with plastic in the lowest slabs, one after the other: most of the box round a print is air. Lists of the nodes in here
+/// are in the order of the whole grid, plane by plane.
+struct Live {
+    /// Number in the whole grid, and where every plane begins, with the end of the last.
+    nodes: Vec<u32>,
+    planes: Vec<usize>,
+    /// The same for the cells and slabs: the corners, as places in `nodes`, and the stiffness, N/mm.
+    cells: Vec<([u32; 8], f32)>,
+    slabs: Vec<usize>,
+    /// Springs of the nodes on the plate, N/mm.
+    holds: Vec<f32>,
+    /// One over the diagonal of the stiffness, and the little hold in it for what hangs on nothing.
+    turned: Vec<f32>,
+    firm: f32,
+}
+
+impl Live {
+    fn new(solid: &Solid, tall: usize) -> Self {
+        let (slab, plan) = (solid.size[0] * solid.size[1], solid.plan());
+        let mut diagonal = vec![0.0f32; plan * (tall + 1)];
+        let (mut cells, mut slabs) = (Vec::new(), vec![0]);
+        for s in 0..tall {
+            for c in (s * slab..(s + 1) * slab).filter(|c| solid.stiff[*c] > 0.0) {
+                let corners = solid.corners(c);
+                corners.iter().for_each(|n| diagonal[*n] += solid.stiff[c] * solid.cell * solid.element.stiff[0][0]);
+                cells.push((corners.map(|n| n as u32), solid.stiff[c] * solid.cell));
+            }
+            slabs.push(cells.len());
+        }
+        let firm = diagonal.iter().copied().fold(0.0, f32::max) * 1e-7;
+        diagonal.iter_mut().zip(&solid.holds).for_each(|(d, h)| *d += h);
+        let (mut nodes, mut planes, mut places) = (Vec::new(), vec![0], vec![0u32; diagonal.len()]);
+        for z in 0..=tall {
+            for n in (z * plan..(z + 1) * plan).filter(|n| diagonal[*n] > 0.0) {
+                places[n] = nodes.len() as u32;
+                nodes.push(n as u32);
+            }
+            planes.push(nodes.len());
+        }
+        cells.iter_mut().flat_map(|c| &mut c.0).for_each(|n| *n = places[*n as usize]);
+        let turned = nodes.iter().map(|n| 1.0 / (diagonal[*n as usize] + firm)).collect();
+        let holds = nodes[..planes[1]].iter().map(|n| solid.holds[*n as usize]).collect();
+        Live { nodes, planes, cells, slabs, holds, turned, firm }
+    }
+
+    /// What a list for the whole grid has for these nodes.
+    fn take(&self, all: &[[f32; 3]]) -> Vec<[f32; 3]> {
+        self.nodes.iter().map(|n| all[*n as usize]).collect()
+    }
+
+    /// The nodes of every plane.
+    fn split<'a, T>(&self, mut all: &'a mut [T]) -> Vec<&'a mut [T]> {
+        let mut out = Vec::with_capacity(self.planes.len());
+        for p in self.planes.windows(2) {
+            let (plane, rest) = all.split_at_mut(p[1] - p[0]);
+            out.push(plane);
+            all = rest;
+        }
+        out
+    }
+
+    /// Plane by plane and then in order: the same on any number of threads.
+    fn dot(&self, a: &[[f32; 3]], b: &[[f32; 3]]) -> f64 {
+        let part = |p: &[usize]| {
+            let both = a[p[0]..p[1]].iter().zip(&b[p[0]..p[1]]);
+            both.map(|(a, b)| f64::from(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])).sum::<f64>()
+        };
+        self.planes.par_windows(2).map(part).collect::<Vec<f64>>().iter().sum::<f64>()
+    }
+
+    /// Forces that `u` causes in the cells and in the springs.
+    fn resist(&self, element: &Element, u: &[[f32; 3]], out: &mut [[f32; 3]]) {
+        self.split(out).into_par_iter().enumerate().for_each(|(z, out)| {
+            fast(
+                #[inline(always)]
+                || self.plane(element, z, u, out),
+            );
+        });
+    }
+
+    /// Every plane of nodes gathers from the slab below it and the one above it.
+    #[inline(always)]
+    fn plane(&self, element: &Element, z: usize, u: &[[f32; 3]], out: &mut [[f32; 3]]) {
+        out.fill([0.0; 3]);
+        let from = self.planes[z];
+        for (first, s) in [(4, z.wrapping_sub(1)), (0, z)] {
+            let Some(ends) = self.slabs.get(s..).and_then(|s| s.get(..2)) else { continue };
+            for (corners, e) in &self.cells[ends[0]..ends[1]] {
+                let mut v = [0.0f32; 24];
+                for (k, n) in corners.iter().enumerate() {
+                    v[3 * k..3 * k + 3].copy_from_slice(&u[*n as usize]);
+                }
+                let v = [0, 1, 2].map(
+                    #[inline(always)]
+                    |k| F8::load(&v, k * WIDE),
+                );
+                for k in first..first + 4 {
+                    let at = &mut out[corners[k] as usize - from];
+                    for (i, at) in at.iter_mut().enumerate() {
+                        let row = &element.stiff[3 * k + i];
+                        let sum = F8::load(row, 0) * v[0] + F8::load(row, WIDE) * v[1] + F8::load(row, 2 * WIDE) * v[2];
+                        *at += e * sum.0.iter().sum::<f32>();
+                    }
+                }
+            }
+        }
+        if z == 0 {
+            for ((o, h), u) in out.iter_mut().zip(&self.holds).zip(u) {
+                (0..3).for_each(|i| o[i] += h * u[i]);
+            }
+        }
+    }
+}
+
 /// The part bent, twisted, tilted and stretched as a whole: shapes that belong together, how stiff it is against them, and its
 /// answer to every one of them.
 struct Bends {
-    shapes: Vec<Vec<[f32; 3]>>,
+    /// Along x, y and z, all shapes at a node beside each other.
+    shapes: Vec<[[f32; Self::COUNT]; 3]>,
     /// Lower triangle of the stiffness as `L·Lᵀ`; 0 on the diagonal for a shape that is left out.
     stiff: [[f64; Self::COUNT]; Self::COUNT],
-    plan: usize,
 }
 
 impl Bends {
@@ -179,21 +296,22 @@ impl Bends {
         }
     }
 
-    /// `turned` is 0 where there is nothing.
-    fn new(solid: &Solid, tall: usize, turned: &[f32]) -> Self {
+    fn new(solid: &Solid, tall: usize, live: &Live) -> Self {
         let (row, plan) = (solid.size[0] + 1, solid.plan());
         let half = [solid.size[0], solid.size[1], tall].map(|n| 0.5 * n as f32);
         let scale = 1.0 / half[0].max(half[1]).max(half[2]);
         let at = |n: usize| [n % row, n % plan / row, n / plan];
-        let one = |k: usize| -> Vec<[f32; 3]> {
-            let place = |n: usize| std::array::from_fn(|i| (at(n)[i] as f32 - half[i]) * scale);
-            (0..turned.len()).into_par_iter().map(|n| if turned[n] > 0.0 { Self::shape(k, place(n)) } else { [0.0; 3] }).collect()
+        let of = |n: &u32| {
+            let place = std::array::from_fn(|i| (at(*n as usize)[i] as f32 - half[i]) * scale);
+            let all: [[f32; 3]; Self::COUNT] = std::array::from_fn(|k| Self::shape(k, place));
+            std::array::from_fn(|i| all.map(|s| s[i]))
         };
-        let mut out = Bends { shapes: (0..Self::COUNT).map(one).collect(), stiff: [[0.0; Self::COUNT]; Self::COUNT], plan };
-        let mut push = vec![[0.0f32; 3]; turned.len()];
+        let mut out = Bends { shapes: live.nodes.par_iter().map(of).collect(), stiff: [[0.0; Self::COUNT]; Self::COUNT] };
+        let mut push = vec![[0.0f32; 3]; live.nodes.len()];
         let a: [[f64; Self::COUNT]; Self::COUNT] = std::array::from_fn(|k| {
-            solid.resist(tall, &out.shapes[k], &mut push);
-            out.along(&push)
+            let shape: Vec<[f32; 3]> = out.shapes.iter().map(|s| s.map(|s| s[k])).collect();
+            live.resist(&solid.element, &shape, &mut push);
+            out.along(live, &push)
         });
         // Cholesky; what hardly resists, like a part that hangs on nothing, or is a mix of others, is left out.
         #[allow(clippy::needless_range_loop)] // rows and columns
@@ -214,20 +332,29 @@ impl Bends {
     }
 
     /// How much of every shape is in `v`.
-    fn along(&self, v: &[[f32; 3]]) -> [f64; Self::COUNT] {
-        let sum = |k: usize| {
-            let part =
-                |(a, b): (&[[f32; 3]], &[[f32; 3]])| a.iter().zip(b).map(|(a, b)| f64::from(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])).sum::<f64>();
-            // In order, so that it is the same on any number of threads.
-            self.shapes[k].chunks(self.plan).zip(v.chunks(self.plan)).map(part).sum::<f64>()
+    fn along(&self, live: &Live, v: &[[f32; 3]]) -> [f64; Self::COUNT] {
+        let plane = |p: &[usize]| {
+            fast(
+                #[inline(always)]
+                || {
+                    let mut sum = [0.0f64; Self::COUNT];
+                    for ([x, y, z], v) in self.shapes[p[0]..p[1]].iter().zip(&v[p[0]..p[1]]) {
+                        for k in 0..Self::COUNT {
+                            sum[k] += f64::from(x[k] * v[0] + y[k] * v[1] + z[k] * v[2]);
+                        }
+                    }
+                    sum
+                },
+            )
         };
-        let all: Vec<f64> = (0..Self::COUNT).into_par_iter().map(sum).collect();
-        std::array::from_fn(|k| all[k])
+        // In order, so that it is the same on any number of threads.
+        let all: Vec<_> = live.planes.par_windows(2).map(plane).collect();
+        std::array::from_fn(|k| all.iter().map(|p| p[k]).sum())
     }
 
-    /// Adds to `out` how the whole part gives way to the forces `left`.
-    fn ease(&self, left: &[[f32; 3]], out: &mut [[f32; 3]]) {
-        let (l, mut x) = (&self.stiff, self.along(left));
+    /// Gives how the whole part gives way to the forces `left`, and every node by itself.
+    fn ease(&self, live: &Live, left: &[[f32; 3]], out: &mut [[f32; 3]]) {
+        let (l, mut x) = (&self.stiff, self.along(live, left));
         for i in 0..Self::COUNT {
             let known: f64 = (0..i).map(|k| l[i][k] * x[k]).sum();
             x[i] = if l[i][i] > 0.0 { (x[i] - known) / l[i][i] } else { 0.0 };
@@ -236,9 +363,12 @@ impl Bends {
             let known: f64 = (i + 1..Self::COUNT).map(|k| l[k][i] * x[k]).sum();
             x[i] = if l[i][i] > 0.0 { (x[i] - known) / l[i][i] } else { 0.0 };
         }
-        out.par_iter_mut().enumerate().for_each(|(n, o)| {
-            for (shape, x) in self.shapes.iter().zip(x) {
-                (0..3).for_each(|i| o[i] += shape[n][i] * x as f32);
+        let x = x.map(|x| x as f32);
+        let nodes = out.par_iter_mut().with_min_len(SHARE).zip(&self.shapes).zip(left).zip(&live.turned);
+        nodes.for_each(|(((o, shapes), l), t)| {
+            *o = l.map(|v| v * t);
+            for k in 0..Self::COUNT {
+                (0..3).for_each(|i| o[i] += shapes[i][k] * x[k]);
             }
         });
     }
@@ -398,120 +528,63 @@ impl Solid {
         }
     }
 
-    /// Forces that `u` causes in the lowest `tall` slabs and in the springs.
-    fn resist(&self, tall: usize, u: &[[f32; 3]], out: &mut [[f32; 3]]) {
-        let [nx, ny, _] = self.size;
-        let (slab, plan) = (nx * ny, self.plan());
-        out.par_chunks_mut(plan).take(tall + 1).enumerate().for_each(|(z, out)| {
-            out.fill([0.0; 3]);
-            // Every plane of nodes gathers from the slab below it and the one above it.
-            for (below, s) in [(true, z.wrapping_sub(1)), (false, z)] {
-                if s >= tall {
-                    continue;
-                }
-                let first = if below { 4 } else { 0 };
-                for c in s * slab..(s + 1) * slab {
-                    let e = self.stiff[c] * self.cell;
-                    if e == 0.0 {
-                        continue;
-                    }
-                    let corners = self.corners(c);
-                    let mut v = [0.0f32; 24];
-                    for (k, n) in corners.into_iter().enumerate() {
-                        v[3 * k..3 * k + 3].copy_from_slice(&u[n]);
-                    }
-                    for k in first..first + 4 {
-                        let at = &mut out[corners[k] - z * plan];
-                        for (i, at) in at.iter_mut().enumerate() {
-                            let row = &self.element.stiff[3 * k + i];
-                            let mut sum = [0.0f32; 8];
-                            for (a, b) in row.chunks_exact(8).zip(v.chunks_exact(8)) {
-                                (0..8).for_each(|j| sum[j] += a[j] * b[j]);
-                            }
-                            *at += e * sum.iter().sum::<f32>();
-                        }
-                    }
-                }
-            }
-            if z == 0 {
-                for ((o, h), u) in out.iter_mut().zip(&self.holds).zip(u) {
-                    (0..3).for_each(|i| o[i] += h * u[i]);
-                }
-            }
-        });
-    }
-
     /// Solves for `load` on the lowest `tall` slabs by conjugate gradients and moves everything. `guess` comes in as a first
     /// guess and goes out as the answer.
     fn advance(&mut self, tall: usize, mut load: Vec<[f32; 3]>, guess: &mut [[f32; 3]]) {
         // What the step before did not get to is not lost: many small rests add up to a bend.
         load.iter_mut().zip(&self.rest).for_each(|(l, r)| (0..3).for_each(|i| l[i] += r[i]));
-        let plan = self.plan();
-        let count = plan * (tall + 1);
-        // The diagonal; what hangs on nothing gets a little hold, so that it cannot float away.
-        let mut diagonal = vec![0.0f32; count];
-        for c in (0..tall * self.size[0] * self.size[1]).filter(|c| self.stiff[*c] > 0.0) {
-            self.corners(c).into_iter().for_each(|n| diagonal[n] += self.stiff[c] * self.cell * self.element.stiff[0][0]);
-        }
-        let firm = diagonal.iter().copied().fold(0.0, f32::max) * 1e-7;
-        diagonal.iter_mut().zip(&self.holds).for_each(|(d, h)| *d += h);
-        let turned: Vec<f32> = diagonal.iter().map(|d| if *d > 0.0 { 1.0 / (d + firm) } else { 0.0 }).collect();
-        // Sums plane by plane and then in order: the same on any number of threads.
-        let dot = |a: &[[f32; 3]], b: &[[f32; 3]]| {
-            let part =
-                |(a, b): (&[[f32; 3]], &[[f32; 3]])| a.iter().zip(b).map(|(a, b)| f64::from(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])).sum::<f64>();
-            a[..count].par_chunks(plan).zip(b[..count].par_chunks(plan)).map(part).collect::<Vec<f64>>().iter().sum::<f64>()
-        };
-        let mut push = vec![[0.0f32; 3]; count];
-        self.resist(tall, guess, &mut push);
+        let live = Live::new(self, tall);
+        let (load, mut moves) = (live.take(&load), live.take(guess));
+        let mut push = vec![[0.0f32; 3]; load.len()];
+        live.resist(&self.element, &moves, &mut push);
         // How much of the guess fits best.
-        let fits = dot(guess, &push);
-        let scale = if fits > 0.0 { (dot(guess, &load) / fits) as f32 } else { 0.0 };
-        guess.iter_mut().for_each(|g| *g = g.map(|v| v * scale));
-        let mut left: Vec<[f32; 3]> =
-            (0..count).map(|n| if turned[n] > 0.0 { [0, 1, 2].map(|i| load[n][i] - scale * push[n][i]) } else { [0.0; 3] }).collect();
+        let fits = live.dot(&moves, &push);
+        let scale = if fits > 0.0 { (live.dot(&moves, &load) / fits) as f32 } else { 0.0 };
+        moves.iter_mut().for_each(|g| *g = g.map(|v| v * scale));
+        let mut left: Vec<[f32; 3]> = load.iter().zip(&push).map(|(l, p)| [0, 1, 2].map(|i| l[i] - scale * p[i])).collect();
         // Steps from cell to cell hardly bend a long part as a whole, so its bends as a whole are solved for at once.
-        let bends = Bends::new(self, tall, &turned);
-        let eased = |left: &[[f32; 3]], out: &mut [[f32; 3]]| {
-            out.par_iter_mut().zip(left).zip(&turned).for_each(|((o, l), t)| *o = l.map(|v| v * t));
-            bends.ease(left, out);
-        };
-        let mut eases = vec![[0.0f32; 3]; count];
-        eased(&load[..count], &mut eases);
-        let all = dot(&load, &eases);
-        eased(&left, &mut eases);
+        let bends = Bends::new(self, tall, &live);
+        let mut eases = vec![[0.0f32; 3]; load.len()];
+        bends.ease(&live, &load, &mut eases);
+        let all = live.dot(&load, &eases);
+        bends.ease(&live, &left, &mut eases);
         let mut way = eases.clone();
-        let mut now = dot(&left, &eases);
+        let mut now = live.dot(&left, &eases);
+        // `a` += `b` · `by`.
+        let add = |a: &mut [[f32; 3]], b: &[[f32; 3]], by: f32| {
+            a.par_iter_mut().with_min_len(SHARE).zip(b).for_each(|(a, b)| (0..3).for_each(|i| a[i] += by * b[i]));
+        };
         for _ in 0..STEPS {
             if now <= EXACT * EXACT * all || now <= 0.0 {
                 break;
             }
-            self.resist(tall, &way, &mut push);
-            push.par_iter_mut().zip(&way).for_each(|(p, w)| (0..3).for_each(|i| p[i] += firm * w[i]));
-            let along = dot(&way, &push);
+            live.resist(&self.element, &way, &mut push);
+            add(&mut push, &way, live.firm);
+            let along = live.dot(&way, &push);
             if along <= 0.0 {
                 break;
             }
             let far = (now / along) as f32;
-            guess[..count].par_iter_mut().zip(&way).for_each(|(g, w)| (0..3).for_each(|i| g[i] += far * w[i]));
-            left.par_iter_mut().zip(&push).for_each(|(l, p)| (0..3).for_each(|i| l[i] -= far * p[i]));
-            eased(&left, &mut eases);
-            let next = dot(&left, &eases);
+            add(&mut moves, &way, far);
+            add(&mut left, &push, -far);
+            bends.ease(&live, &left, &mut eases);
+            let next = live.dot(&left, &eases);
             let more = (next / now) as f32;
-            way.par_iter_mut().zip(&eases).for_each(|(w, e)| (0..3).for_each(|i| w[i] = e[i] + more * w[i]));
+            way.par_iter_mut().with_min_len(SHARE).zip(&eases).for_each(|(w, e)| (0..3).for_each(|i| w[i] = e[i] + more * w[i]));
             now = next;
         }
-        self.resist(tall, guess, &mut push);
-        self.rest.iter_mut().zip(load.iter().zip(&push)).for_each(|(r, (l, p))| *r = [0, 1, 2].map(|i| l[i] - p[i]));
-        for (m, g) in self.moved.iter_mut().zip(guess.iter()) {
-            (0..3).for_each(|i| m[i] += g[i]);
+        live.resist(&self.element, &moves, &mut push);
+        for (k, n) in live.nodes.iter().map(|n| *n as usize).enumerate() {
+            self.rest[n] = [0, 1, 2].map(|i| load[k][i] - push[k][i]);
+            (0..3).for_each(|i| self.moved[n][i] += moves[k][i]);
+            guess[n] = moves[k];
+            if let Some(h) = self.holds.get(n) {
+                (0..3).for_each(|i| self.carries[n][i] += h * moves[k][i]);
+            }
         }
         for c in (0..tall * self.size[0] * self.size[1]).filter(|c| self.stiff[*c] > 0.0) {
             let n = self.corners(c);
             self.drawn[c] += (0..4).map(|k| guess[n[k + 4]][2] - guess[n[k]][2]).sum::<f32>() / (4.0 * self.cell);
-        }
-        for ((c, h), g) in self.carries.iter_mut().zip(&self.holds).zip(guess.iter()) {
-            (0..3).for_each(|i| c[i] += h * g[i]);
         }
     }
 

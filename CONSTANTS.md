@@ -1,7 +1,7 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-315 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+317 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
 
 ## `channel.rs`
@@ -49,7 +49,7 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | Name | Value | What it is, unit, source |
 |---|---|---|
 | `LAYERS` | `6` | Layers of the film, from the part up to the nozzle. |
-| `RIM` | `5.0` | The window reaches so many cells past the nozzle's face. |
+| `RIM` | `0.5` | The window reaches so far past the nozzle's face, in bores. No melt gets further in a step, and every cell more costs time. |
 | `CONE` | `1.0` | The nozzle outside its flat face goes up by this much per mm (a cone of 90°, typical): what stands higher it melts and pushes away. |
 | `RISES` | `0.25` | Melt that comes out from below the face goes on to the side, and its surface rises by this much per mm (fitted to the heights and widths of the full flow solutions in the tests). |
 | `MELTS` | `0.1` | What stands higher than this below the nozzle's face, in bores, the hot metal melts and pushes away: heat goes 0.06 mm deep into plastic in the 10 ms the face takes to pass. |
@@ -230,6 +230,7 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `WALL` | `30.0` | The same for walls. Few of them lie side by side, so they hardly swing, and long stretches smooth the lumps at their ends. |
 | `NEAR` | `1.2` | Plastic further away than this, mm, does not matter to a line: beyond the nozzle's face and half a line. |
 | `FLOOR` | `0.3` | Melt that sticks out over an edge by this much of a layer makes a floor for the next one. |
+| `STRIDE` | `1.3` | A step of the nozzle is at most a cell long, and in the lines of large fields so many: two steps for a piece in place of three. Anywhere else it would show: seams get flat and thin walls lumpy. |
 | `EVENS` | `6.0` | The pressure below the nozzle acts back on the melt in it evened out over this many cells: the grid makes it flicker. |
 | `ASIDE` | `0.3` | The push of the melt and of the wall moves the nozzle aside by no more than this, mm. |
 | `TIMES` | `6` | A batch is laid at most so often, and no more once a time leaves more than this share of what was wrong. |
@@ -375,6 +376,7 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `ROUNDS` | `6` | Rounds in which the plate may let go after each slab. |
 | `EXACT` | `2e-3` | The solver stops at this share of the load, or after so many steps. |
 | `STEPS` | `260` | The solver stops at this share of the load, or after so many steps. |
+| `SHARE` | `512` | Nodes that a thread takes at least. |
 | `LETS` | `0.05` | A foot that has lost this share of its contact is worth a word. |
 | `LONGEST` | `5.0` | Beads longer than this are cut where the print bends, if a straight one would be off by more than the tolerance, mm. |
 | `TOLERANCE` | `0.004` | Beads longer than this are cut where the print bends, if a straight one would be off by more than the tolerance, mm. |

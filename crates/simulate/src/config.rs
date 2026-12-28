@@ -327,7 +327,7 @@ pub struct Fluid {
 
 impl Default for Fluid {
     fn default() -> Self {
-        Self { face: 2.5, melt_zone_mm: None, cells: 8 }
+        Self { face: 2.5, melt_zone_mm: None, cells: 4 }
     }
 }
 

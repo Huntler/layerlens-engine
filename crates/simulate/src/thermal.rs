@@ -10,6 +10,7 @@ use rayon::prelude::*;
 
 use crate::cooling::{self, Cooled, FILM, Fresh};
 use crate::heat::{FAN, STILL};
+use crate::lanes::{F8, WIDE, fast};
 use crate::materials::MaterialProps;
 use crate::nozzle::spreads;
 
@@ -121,6 +122,20 @@ impl Patch {
 struct Wind {
     jet: [f32; 3],
     fans: [f32; 3],
+}
+
+/// What is the same for all cells of a row: its number, what the plate, the air and the fans take, and where the jet is.
+struct Row {
+    row: usize,
+    plate: f32,
+    still: f32,
+    side: f32,
+    blows: f32,
+    falls: f32,
+    dy: f32,
+    jet: f32,
+    conduct: f32,
+    lose: f32,
 }
 
 impl Thermal {
@@ -318,7 +333,10 @@ impl Thermal {
             .map(|(b, out)| {
                 // The last band of a slab is cut at its end, as the bands count through all rows.
                 let rows = b * BAND..((b + 1) * BAND).min(tall * ny);
-                rows.zip(out.chunks_mut(nx)).filter(|(row, _)| awake[row / ny]).map(|(row, out)| this.row(row, out, wind, &fades)).fold(0.0, f32::max)
+                rows.zip(out.chunks_mut(nx))
+                    .filter(|(row, _)| awake[row / ny])
+                    .map(|(row, out)| this.row(row, out, (wind, true), &fades))
+                    .fold(0.0, f32::max)
             })
             .collect();
         for z in (0..tall).filter(|z| awake[*z]) {
@@ -337,8 +355,8 @@ impl Thermal {
         self.crystallise(slab, &awake);
     }
 
-    /// One row one step on. Gives its largest change, K/s.
-    fn row(&self, row: usize, out: &mut [f32], wind: Wind, fades: &[f32]) -> f32 {
+    /// One row one step on. Gives its largest change, K/s. `lanes`: eight cells at a time where that goes, which changes nothing.
+    fn row(&self, row: usize, out: &mut [f32], (wind, lanes): (Wind, bool), fades: &[f32]) -> f32 {
         let [nx, ny, nz] = self.size;
         let (slab, z, y) = (nx * ny, row / ny, row % ny);
         let conducts = self.material.polymer.conducts;
@@ -351,9 +369,19 @@ impl Thermal {
         let mut most = 0.0f32;
         let dy = self.low[1] + (y as f32 + 0.5) * self.cell - wind.jet[1];
         let (blows, falls) = (part * FAN * fade(dy), (-deep / DOWN).exp());
-        let [first, last] = self.rows[row];
-        #[allow(clippy::needless_range_loop)] // `x` is a place, too
-        for x in first as usize..last as usize {
+        let [first, last] = self.rows[row].map(|x| x as usize);
+        // Eight at a time as far as all have neighbours in the row, and the rest one by one.
+        let mut wide = first..first;
+        if lanes && first < last {
+            let from = first.max(1);
+            wide = from..from + last.min(nx - 1).saturating_sub(from) / WIDE * WIDE;
+            let air = Row { row, plate, still, side, blows, falls, dy, jet: wind.jet[0], conduct, lose };
+            most = fast(
+                #[inline(always)]
+                || self.eights(wide.clone(), out, &air, fades),
+            );
+        }
+        for x in (first..wide.start).chain(wide.end..last) {
             let i = row * nx + x;
             let full = self.full[i];
             if full <= 0.0 {
@@ -398,6 +426,59 @@ impl Thermal {
             out[x] = new;
         }
         most
+    }
+
+    /// The cells of `xs` in a row, eight at a time: the same as in [`Self::row`], in the same order.
+    #[inline(always)]
+    fn eights(&self, xs: std::ops::Range<usize>, out: &mut [f32], air: &Row, fades: &[f32]) -> f32 {
+        let [nx, ny, nz] = self.size;
+        let (slab, z, y, m) = (nx * ny, air.row / ny, air.row % ny, &self.material);
+        let (zero, one, empty) = (F8::ZERO, F8::all(1.0), F8::all(EMPTY));
+        let sides = [(true, -1, 0), (true, 1, 2), (y > 0, -(nx as isize), 2), (y + 1 < ny, nx as isize, 2), (z + 1 < nz, slab as isize, 1)];
+        let [conduct, lose, still] = [air.conduct, air.lose, air.still].map(F8::all);
+        let mut most = zero;
+        for x in xs.step_by(WIDE) {
+            let i = air.row * nx + x;
+            let full = F8::load(&self.full, i);
+            let some = full.gt(zero);
+            if !some.any() {
+                continue;
+            }
+            let mut dx = [0.0; WIDE];
+            for (k, dx) in dx.iter_mut().enumerate() {
+                *dx = self.low[0] + ((x + k) as f32 + 0.5) * self.cell - air.jet;
+            }
+            let (dx, dy) = (F8(dx), F8::all(air.dy));
+            let sees = [dx.gt(zero), dx.lt(zero), dy.gt(zero), dy.lt(zero)];
+            let temp = F8::load(&self.temp, i);
+            let blow = F8::all(air.blows) * F8::load(fades, x);
+            let (mut flows, mut loses, mut to) = (zero, zero, zero);
+            for (k, (inside, step, blown)) in sides.into_iter().enumerate() {
+                let j = i.wrapping_add_signed(step);
+                let (other, warm) = if inside { (F8::load(&self.full, j), F8::load(&self.temp, j)) } else { (zero, zero) };
+                let there = other.gt(empty);
+                flows = flows + there.pick(conduct * full.min(other) * (warm - temp), zero);
+                let reaches = if k == 4 { one } else { F8::all(air.falls) * sees[k].pick(one, F8::all(BEHIND)) };
+                loses = loses + there.pick(zero, lose * (still + blow * reaches + F8::all(air.side * SIDE[blown])));
+            }
+            if z == 0 {
+                to = F8::all(air.plate) * full;
+            } else {
+                let (other, warm) = (F8::load(&self.full, i - slab), F8::load(&self.temp, i - slab));
+                let there = other.gt(empty);
+                flows = flows + there.pick(conduct * full.min(other) * (warm - temp), zero);
+                loses = loses + there.pick(zero, lose * still);
+            }
+            let capacity = m.heat_at_all(temp);
+            let quicker = F8::all(m.heat_capacity_j_gk) / capacity;
+            let dt = F8::all(self.dt) / full.max(F8::all(0.2)) * quicker;
+            let gets = flows + loses * F8::all(self.around.air_c) + to * F8::all(self.around.bed_c);
+            let reckoned = (temp + dt * gets) / (one + dt * (loses + to));
+            let new = m.across_all(temp, reckoned, capacity);
+            most = most.max(some.pick((new - temp).abs() / F8::all(self.dt), zero));
+            some.pick(new, F8::load(out, x)).store(out, x);
+        }
+        most.most()
     }
 
     /// Crystals grow in what is warm, and warm it further.
@@ -537,6 +618,30 @@ mod tests {
             let known = 25.0 + 75.0 * (1.0 - erfc(depth / long));
             let got = g.at([15.5, 15.5, z as f32 + 0.5]);
             assert!((got - known).abs() < 1.5, "{z} mm: {got} instead of {known}");
+        }
+    }
+
+    /// A rugged part with holes, up to all edges of the grid, some of it just softening.
+    #[test]
+    fn eight_cells_at_a_time_are_the_same_as_one() {
+        let mut g = Thermal::new([0.0; 2], [36.0, 9.0, 7.0], 1.0, &PLA, COLD);
+        let [nx, ny, nz] = g.size;
+        for i in 0..nx * ny * nz {
+            let share = (i * 7919 % 13) as f32 / 10.0 - 0.1;
+            if share > 0.0 {
+                g.add([i % nx, i / nx % ny, i / nx / ny].map(|k| k as f32 + 0.5), share, 25.0 + (i * 104_729 % 190) as f32);
+            }
+        }
+        let wind = Wind { jet: [14.0, 4.0, 6.0], fans: [0.8, 0.4, 0.3] };
+        let fades: Vec<f32> = (0..nx).map(|x| fade(x as f32 + 0.5 - 14.0)).collect();
+        for row in 0..ny * nz {
+            let [(one, a), (eight, b)] = [false, true].map(|lanes| {
+                let mut out = vec![-1.0; nx];
+                let most = g.row(row, &mut out, (wind, lanes), &fades);
+                (out, most)
+            });
+            assert_eq!(one, eight, "row {row}");
+            assert_eq!(a, b, "row {row}");
         }
     }
 

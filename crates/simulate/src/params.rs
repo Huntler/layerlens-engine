@@ -462,8 +462,8 @@ pub const PARAMETERS: &[Parameter] = &[
         unit: "",
         min: 4.0,
         max: 24.0,
-        default: 8.0,
-        help: "Cells across the hole of the nozzle in which the flow of the melt is solved; twice as many take about eight times as long.",
+        default: 4.0,
+        help: "Cells across the hole of the nozzle in which the flow of the melt is solved; with 8 it is a little more exact and takes about six times the work.",
     },
     Parameter {
         path: "effects.ghosting",

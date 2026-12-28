@@ -127,7 +127,7 @@ thickness of the melt, $U$ the speed of the nozzle and $q$ what comes out of the
 $$\frac{\partial v}{\partial t} + \nabla\cdot(\theta\,U\,C - S\,\nabla p) = q$$
 
 $S$ and $C$ follow from the viscosity through the height of the film, and $\theta$ is the share of the gap that is filled: the edges of the melt are
-free, and where the gap is not full there is no pressure. This is solved on cells of an eighth of the bore (0.05 mm at 0.4 mm) that move with the nozzle, over the
+free, and where the gap is not full there is no pressure. This is solved on cells of a quarter of the bore (0.1 mm at 0.4 mm) that move with the nozzle, over the
 real surface of the part. In six layers through the height the melt cools on the part, is kept warm by the nozzle and is heated by its
 friction, so it gets a stiff skin on cold plastic.
 

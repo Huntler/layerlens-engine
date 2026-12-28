@@ -27,8 +27,8 @@ use crate::materials::MaterialProps;
 
 /// Layers of the film, from the part up to the nozzle.
 pub(crate) const LAYERS: usize = 6;
-/// The window reaches so many cells past the nozzle's face.
-const RIM: f32 = 5.0;
+/// The window reaches so far past the nozzle's face, in bores. No melt gets further in a step, and every cell more costs time.
+const RIM: f32 = 0.5;
 /// The nozzle outside its flat face goes up by this much per mm (a cone of 90°, typical): what stands higher it melts and pushes away.
 const CONE: f32 = 1.0;
 /// Melt that comes out from below the face goes on to the side, and its surface rises by this much per mm (fitted to the heights and
@@ -367,7 +367,8 @@ impl Film {
 
     /// Cells from the middle of the window to its edge.
     fn half(face: Face, cell: f32) -> usize {
-        (face.flat / cell + RIM).ceil() as usize
+        // A hair less, so that a whole number of cells stays that number.
+        ((face.flat + RIM * 2.0 * face.bore) / cell - 1e-3).ceil().max(3.0) as usize
     }
 
     /// How far from the nozzle the window ends at most, mm.
@@ -507,7 +508,7 @@ impl Film {
         }
     }
 
-    /// One step of the nozzle, no longer than about a cell.
+    /// One step of the nozzle, not much longer than a cell.
     pub fn step(&mut self, push: &Push, curve: &Curve, ground: &dyn Fn([i32; 2]) -> Ground, left: &mut dyn FnMut(Left)) -> Feels {
         self.follow(self.cell_of(push.to), ground, left);
         fast(

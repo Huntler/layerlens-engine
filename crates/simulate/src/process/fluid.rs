@@ -11,11 +11,12 @@ use std::collections::{HashMap, HashSet};
 use layerlens_beads::{Bead, FALLEN, SEAM, STRING};
 use layerlens_toolpath::{Feature, Segment};
 
-use super::land::Land;
+use super::land::{Land, Marks};
 use super::stretch::{self, Batch, Done, Feels, Line, Path, Piece, Stretch, Travel};
 use super::trail::{self, Trail};
 use super::{
-    BULGES, FEELS, HITS, Hot, Laid, Look, MIN_LEN, NEUTRAL_SPEED, PER_PERIOD, Plan, ROUND, STEP, State, TAKEN, Yields, cut, left_standing, level, mix,
+    BULGES, FEELS, HITS, Hot, Laid, Look, MIN_LEN, Map, NEUTRAL_SPEED, PER_PERIOD, Plan, ROUND, STEP, State, TAKEN, Yields, cut, left_standing,
+    level, mix,
 };
 use crate::film::{Curve, Face, Film, Ground, LAYERS, Push};
 use crate::heat::{Air, cooling_s};
@@ -788,7 +789,7 @@ impl State<'_> {
         for (k, (route, trail)) in routes.iter().zip(&trails).enumerate() {
             if let Some(f) = &mut self.flowing {
                 while let Some((_, d)) = done.next_if(|d| d.0 == k) {
-                    d.spots.iter().for_each(|s| f.land.set(s.cell, s.top, s.time, s.owner));
+                    f.land.lay(d.spots.iter().map(|s| (s.cell, s.top, s.time, s.owner)));
                     d.taken.iter().for_each(|(piece, v)| *f.taken.entry(*piece).or_default() += v);
                 }
                 f.last = None;
@@ -905,7 +906,7 @@ impl State<'_> {
         let new: HashSet<_> = self.beads[from..].iter().map(same).collect();
         let changed = before.iter().filter(|b| !new.contains(&same(b))).chain(self.beads[from..].iter().filter(|b| !old.contains(&same(b))));
         let size = flowing.cell;
-        let mut cells = HashSet::new();
+        let mut marks = Marks::default();
         for b in changed {
             let d = [b.b[0] - b.a[0], b.b[1] - b.a[1]];
             let (long, r) = (d[0].hypot(d[1]), 0.5 * b.width[0].max(b.width[1]));
@@ -913,30 +914,12 @@ impl State<'_> {
             let wide = (r / size).ceil() as i32 + 1;
             for i in 0..=n as usize {
                 let c = cell_of(size, [b.a[0] + d[0] * i as f32 / n, b.a[1] + d[1] * i as f32 / n]);
-                cells.extend((-wide..=wide).flat_map(|y| (-wide..=wide).map(move |x| [c[0] + x, c[1] + y])));
+                marks.around(c, wide);
             }
         }
-        for c in cells {
-            let ((_, time), owner) = (flowing.land.at(c), flowing.land.owner(c));
-            flowing.land.set(c, self.surface(c.map(|c| (c as f32 + 0.5) * size)), time, owner);
-        }
+        let (map, beads) = (&self.map, &self.beads);
+        flowing.land.renew(&marks, size, &|at| surface(map, beads, at));
         self.flowing = Some(flowing);
-    }
-
-    /// Height of the part at a point as the beads say, mm.
-    fn surface(&self, at: [f32; 2]) -> f32 {
-        let ids = self.map.cells[self.map.index(at[0], at[1])];
-        let tops = ids.into_iter().filter_map(|id| self.beads.get(id as usize)).filter(|b| b.flags & (TAKEN | STRING) & !FALLEN == 0);
-        for b in tops {
-            let d = [b.b[0] - b.a[0], b.b[1] - b.a[1]];
-            let square = (d[0] * d[0] + d[1] * d[1]).max(1e-9);
-            let f = (((at[0] - b.a[0]) * d[0] + (at[1] - b.a[1]) * d[1]) / square).clamp(0.0, 1.0);
-            let away = (at[0] - b.a[0] - d[0] * f).hypot(at[1] - b.a[1] - d[1] * f);
-            if away < 0.5 * (mix(b.width[0], b.width[1], f) - ROUND * mix(b.height[0], b.height[1], f)) {
-                return level(b);
-            }
-        }
-        f32::NEG_INFINITY
     }
 
     /// A body has fallen over: nothing stands where it stood.
@@ -948,6 +931,22 @@ impl State<'_> {
         }
         self.flowing = Some(flowing);
     }
+}
+
+/// Height of the part at a point as the beads say, mm.
+fn surface(map: &Map, beads: &[Bead], at: [f32; 2]) -> f32 {
+    let ids = map.cells[map.index(at[0], at[1])];
+    let tops = ids.into_iter().filter_map(|id| beads.get(id as usize)).filter(|b| b.flags & (TAKEN | STRING) & !FALLEN == 0);
+    for b in tops {
+        let d = [b.b[0] - b.a[0], b.b[1] - b.a[1]];
+        let square = (d[0] * d[0] + d[1] * d[1]).max(1e-9);
+        let f = (((at[0] - b.a[0]) * d[0] + (at[1] - b.a[1]) * d[1]) / square).clamp(0.0, 1.0);
+        let away = (at[0] - b.a[0] - d[0] * f).hypot(at[1] - b.a[1] - d[1] * f);
+        if away < 0.5 * (mix(b.width[0], b.width[1], f) - ROUND * mix(b.height[0], b.height[1], f)) {
+            return level(b);
+        }
+    }
+    f32::NEG_INFINITY
 }
 
 /// Points on the way from one to another, no further than [`APART`] from each other.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The fluid is solved with 4 cells across the bore, not 8, in a window that ends closer to the nozzle: three to six times faster. Widths differ
+  from the finer grid by hardly more than those of finer grids do among each other, and seams, lumps and overfilled fields come out the same.
+  `fluid.cells` = 8 brings the finer grid back.
+- Stress is only solved where there is plastic, and heat eight cells at a time: large and tall prints no longer wait for them. The
+  height of the part is found on all cores after plastic has fallen. None of the three changes a result.
 - The fluid model uses all cores and does less work per step: it takes about a tenth of the time on 16 threads. Pieces of the path are followed at
   the same time; the result is the same with any number of threads.
 - Large solid layers no longer keep one core busy and the others waiting: lines at 45° counted as lying beside themselves. The progress goes
