@@ -90,6 +90,32 @@ pub(crate) struct Thermal {
     crystals: Option<Vec<f32>>,
 }
 
+/// The temperatures in a part of the grid at one moment.
+#[derive(Clone)]
+pub(crate) struct Patch {
+    low: [f32; 3],
+    cell: f32,
+    size: [usize; 3],
+    temps: Vec<f32>,
+}
+
+impl Patch {
+    /// Changes the temperature at a point, if it is inside.
+    pub fn set(&mut self, p: [f32; 3], temp: f32) {
+        let [x, y, z] = [0, 1, 2].map(|k| ((p[k] - self.low[k]) / self.cell).floor());
+        let within = [x, y, z].iter().zip(self.size).all(|(c, size)| *c >= 0.0 && *c < size as f32);
+        if within {
+            self.temps[(z as usize * self.size[1] + y as usize) * self.size[0] + x as usize] = temp;
+        }
+    }
+
+    /// As [`Thermal::at`]; past its edge as at the edge.
+    pub fn at(&self, p: [f32; 3]) -> f32 {
+        let [x, y, z] = [0, 1, 2].map(|k| (((p[k] - self.low[k]) / self.cell).max(0.0) as usize).min(self.size[k] - 1));
+        self.temps[(z * self.size[1] + y) * self.size[0] + x]
+    }
+}
+
 /// What a step needs to know about the air.
 #[derive(Clone, Copy)]
 struct Wind {
@@ -158,6 +184,25 @@ impl Thermal {
     pub fn at(&self, p: [f32; 3]) -> f32 {
         let i = self.index(p);
         if self.full[i] > EMPTY { self.temp[i] } else { self.around.air_c }
+    }
+
+    /// The temperatures in a box as they are now.
+    pub fn patch(&self, low: [f32; 3], high: [f32; 3]) -> Patch {
+        let at = |p: [f32; 3]| {
+            let i = self.index(p);
+            [i % self.size[0], i / self.size[0] % self.size[1], i / (self.size[0] * self.size[1])]
+        };
+        let (from, to) = (at(low), at(high));
+        let size = [0, 1, 2].map(|k| to[k] - from[k] + 1);
+        let mut temps = Vec::with_capacity(size.iter().product());
+        for z in from[2]..=to[2] {
+            for y in from[1]..=to[1] {
+                let row = (z * self.size[1] + y) * self.size[0];
+                temps.extend((from[0]..=to[0]).map(|x| if self.full[row + x] > EMPTY { self.temp[row + x] } else { self.around.air_c }));
+            }
+        }
+        let low = [self.low[0], self.low[1], 0.0];
+        Patch { low: [0, 1, 2].map(|k| low[k] + from[k] as f32 * self.cell), cell: self.cell, size, temps }
     }
 
     /// How far the wall below a point leans away sideways, along x and along y, mm/N. It bends as a stack of slabs, each as

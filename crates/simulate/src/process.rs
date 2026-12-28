@@ -39,6 +39,7 @@ use crate::{Error, collapse, rng, strings, surface};
 
 mod fluid;
 mod land;
+mod stretch;
 mod trail;
 
 /// The print is followed in steps of this length, mm.
@@ -481,6 +482,41 @@ fn runs_past(spare: &mut [f32; 2], free: [f32; 2], far: [f32; 2], surplus: f32, 
     past
 }
 
+/// How high the plate is against where the nozzle expects it: it is not quite flat, and the first layer is squeezed a little on purpose.
+#[derive(Clone, Copy)]
+struct Plate {
+    /// Three waves over the plate, in directions of their own: that, how long, where it begins, and how high.
+    waves: [[f32; 5]; 3],
+    strength: f32,
+    uneven: f32,
+    offset: f32,
+}
+
+impl Plate {
+    /// It is nowhere higher than this, mm.
+    const HIGHEST: f32 = 2.0;
+
+    fn new(cfg: &SimConfig) -> Self {
+        let wave = |k: u64, long: f32, high: f32| {
+            let turn = std::f32::consts::TAU * rng::unit(rng::hash(cfg.seed, BENT, k, 0));
+            [turn.cos(), turn.sin(), long, rng::unit(rng::hash(cfg.seed, BENT, k, 1)), high]
+        };
+        Plate {
+            waves: [wave(0, 260.0, 1.0), wave(1, 150.0, 0.6), wave(2, 80.0, 0.4)],
+            strength: cfg.effects.layer_lines,
+            uneven: cfg.printer.bed_unevenness_mm,
+            offset: cfg.printer.first_layer_offset_mm,
+        }
+    }
+
+    /// At a point, mm.
+    fn at(&self, p: [f32; 2]) -> f32 {
+        let [a, b, c] =
+            self.waves.map(|[cos, sin, long, from, high]| high * (((p[0] * cos + p[1] * sin) / long + from) * std::f32::consts::TAU).sin());
+        self.strength * (self.uneven * ((a + b + c) / 1.3) - self.offset)
+    }
+}
+
 /// The state of the machine and the print between two moves.
 struct State<'a> {
     job: &'a Job<'a>,
@@ -547,7 +583,8 @@ struct State<'a> {
     pull: Option<(f32, f32)>,
     last: usize,
     /// The melt below the nozzle, if it is followed as a fluid.
-    flowing: Option<fluid::Flowing>,
+    flowing: Option<fluid::Flowing<'a>>,
+    plate: Plate,
     /// The cooling of a strand, for the last state and filament seen.
     strand: Option<((u32, u8), f32)>,
 }
@@ -790,6 +827,7 @@ impl<'a> State<'a> {
             last: 0,
             flowing: (job.cfg.method == Method::Fluid).then(|| fluid::Flowing::new(job.hotend.bore, job.cfg.fluid.face, job.cfg.fluid.cells)),
             strand: None,
+            plate: Plate::new(job.cfg),
             job,
         }
     }
@@ -828,6 +866,7 @@ impl<'a> State<'a> {
         }
         let push = self.ask(0.0);
         let out = self.tip.run(fed + push, p.time, 1.0);
+        self.travels(fed + push, p.time);
         if fed <= 0.0 {
             // What just came in cold swells as it gets warm.
             let swells = |t: f32| self.job.hotend.swells(self.material(m), self.tip.usual, t);
@@ -835,20 +874,6 @@ impl<'a> State<'a> {
             self.oozed[self.last] += (out + more) / FILAMENT; // else it is purged
             self.idle += p.time;
         }
-    }
-
-    /// How high the plate is at a point against where the nozzle expects it, mm: it is not quite flat, and the first layer is
-    /// squeezed a little on purpose.
-    fn plate(&self, p: [f32; 2]) -> f32 {
-        let (printer, seed) = (&self.job.cfg.printer, self.job.cfg.seed);
-        // Three waves over the plate, in directions of their own.
-        let wave = |k: u64, long: f32| {
-            let turn = std::f32::consts::TAU * rng::unit(rng::hash(seed, BENT, k, 0));
-            let at = (p[0] * turn.cos() + p[1] * turn.sin()) / long + rng::unit(rng::hash(seed, BENT, k, 1));
-            (at * std::f32::consts::TAU).sin()
-        };
-        let bent = (wave(0, 260.0) + 0.6 * wave(1, 150.0) + 0.4 * wave(2, 80.0)) / 1.3;
-        self.job.cfg.effects.layer_lines * (printer.bed_unevenness_mm * bent - printer.first_layer_offset_mm)
     }
 
     /// Whether a drop of plastic is so small that the flat face of the nozzle presses it flat in passing.
@@ -897,7 +922,7 @@ impl<'a> State<'a> {
                 loose = c[0];
             }
             // The plate carries the first layer, as flat as it is.
-            let gap = below.unwrap_or(top - self.plate(p));
+            let gap = below.unwrap_or(top - self.plate.at(p));
             if gap <= closes {
                 sum += gap;
                 held += 1;
@@ -960,8 +985,10 @@ impl<'a> State<'a> {
             let side = [-dir[1] * sign, dir[0] * sign];
             let mut sum = 0.0;
             // Those already there are softer the younger they are; the new one is as soft as can be.
+            // With the fluid they may be only planned, too.
+            let laid: &[Laid] = if self.flowing.is_some() { &[] } else { &self.laid };
             self.map.touching(&self.beads, p, dir, side, size, |id, q, wide| {
-                if let Some(laid) = (id as usize).checked_sub(self.first).and_then(|k| self.laid.get(k)) {
+                if let Some(laid) = (id as usize).checked_sub(self.first).and_then(|k| laid.get(k)) {
                     let s = soft(q, time - laid.time);
                     sum += wide * s / (1.0 + s);
                 }
@@ -975,6 +1002,10 @@ impl<'a> State<'a> {
                     sum += wide * s / (1.0 + s);
                 } else {
                     oldest = oldest.min(comes);
+                    if self.flowing.is_some() {
+                        let s = soft(q, time - comes);
+                        sum += wide * s / (1.0 + s);
+                    }
                 }
             });
             sum
@@ -1032,10 +1063,17 @@ impl<'a> State<'a> {
         if self.scar[0] <= 0.0 {
             return plastic;
         }
+        (plastic + self.scarring(far, free) * area).max(0.15 * area)
+    }
+
+    /// What the scar adds there, as a share of the line.
+    fn scarring(&self, far: [f32; 2], free: f32) -> f32 {
+        if self.scar[0] <= 0.0 {
+            return 0.0;
+        }
         let fade = |far: f32| (-far / SCAR_MM).exp();
         // The pool evens out what is shorter than itself, so it takes more than in `lay` for the same scar.
-        let scar = SCARRED * self.scar[0] * (SCAR_START * fade(self.scar[1] + far[0]) - SCAR_END * free * fade(far[1]));
-        (plastic + scar * area).max(0.15 * area)
+        SCARRED * self.scar[0] * (SCAR_START * fade(self.scar[1] + far[0]) - SCAR_END * free * fade(far[1]))
     }
 
     /// Lays one line: move `m`, which makes `segment`, `plain` in the plain print. `at`: its layer, and how free its
@@ -1322,7 +1360,15 @@ impl<'a> State<'a> {
 
     /// The path in progress has ended and cools: it shrinks, and what nothing holds falls.
     fn settle(&mut self, layer: usize, watch: &mut Watch) {
-        self.lift();
+        if self.flowing.is_some() {
+            self.flush(watch);
+        } else {
+            self.cools(layer, [self.thick, self.melt_c], self.air, watch);
+        }
+    }
+
+    /// The path whose beads begin at `path` cools. `melt`: how thick a strand of it is, mm, and how warm, °C.
+    fn cools(&mut self, layer: usize, melt: [f32; 2], air: Air, watch: &mut Watch) {
         let (from, start) = (self.path, Instant::now());
         if from == self.beads.len() {
             return;
@@ -1336,8 +1382,7 @@ impl<'a> State<'a> {
         if let Some(fall) = &mut self.fall {
             let count = beads.len();
             let settled = &self.beads[self.first..];
-            let air = self.air;
-            let site = self.job.site(layer, &air, self.tops[layer], [self.thick, self.melt_c]);
+            let site = self.job.site(layer, &air, self.tops[layer], melt);
             let mut look = |loose: &dyn Fn() -> Vec<Bead>| {
                 if watch.due() {
                     watch.look(settled, &loose(), false);

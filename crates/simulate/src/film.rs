@@ -60,6 +60,8 @@ const STILL: f32 = 1.0;
 /// Slowest shear the viscosity is looked up for, 1/s, and the stiffest a skin gets, Pa·s: more changes nothing.
 const SLOWEST: f32 = 0.1;
 const STIFFEST: f32 = 1e8;
+/// Shear rate from which the viscosity is found where a path begins, 1/s.
+const RATE: f32 = 100.0;
 /// Coldest and hottest temperature of the table of viscosities, °C.
 const TABLE: [f32; 2] = [0.0, 420.0];
 
@@ -308,8 +310,7 @@ fn layers(count: usize, v: f32) -> Layers {
 impl Film {
     /// A nozzle that is not anywhere yet. `cell`: size of the cells, mm.
     pub fn new(face: Face, cell: f32) -> Self {
-        let half = (face.flat / cell + RIM).ceil() as usize;
-        let n = 2 * half + 1;
+        let n = 2 * Self::half(face, cell) + 1;
         let wide = n.next_multiple_of(2 * WIDE);
         let count = wide * (n + 2 * PAD);
         let zero = || vec![0.0; count];
@@ -352,7 +353,7 @@ impl Film {
                 pulls: [zero(), zero()],
             },
             eta: layers(count, 1e3),
-            rates: layers(count, 100.0),
+            rates: layers(count, RATE),
             rubs: layers(count, 0.0),
             pushed: layers(count, 1.0 / LAYERS as f32),
             dragged: layers(count, 1.0 / LAYERS as f32),
@@ -362,6 +363,16 @@ impl Film {
             came: 0.0,
             went: 0.0,
         }
+    }
+
+    /// Cells from the middle of the window to its edge.
+    fn half(face: Face, cell: f32) -> usize {
+        (face.flat / cell + RIM).ceil() as usize
+    }
+
+    /// How far from the nozzle the window ends at most, mm.
+    pub fn reach(face: Face, cell: f32) -> f32 {
+        (Self::half(face, cell) + 1) as f32 * cell
     }
 
     /// The cell of the landscape a point lies in.
@@ -392,6 +403,8 @@ impl Film {
     /// Sets the nozzle down at a point, with no melt below it.
     pub fn start(&mut self, at: [f32; 2], ground: &dyn Fn([i32; 2]) -> Ground) {
         self.mid = self.cell_of(at);
+        (self.came, self.went) = (0.0, 0.0);
+        self.rates.iter_mut().for_each(|r| r.fill(RATE));
         let f = &mut self.flows;
         for list in [&mut f.pressure, &mut f.fills, &mut f.slides, &mut f.drags] {
             list.fill(0.0);
@@ -411,6 +424,15 @@ impl Film {
         c.temps.iter_mut().for_each(|t| t[i] = 0.0);
     }
 
+    /// Looks at the melt that is in the window now.
+    pub fn holds(&self, each: &mut dyn FnMut(Left)) {
+        for y in 0..self.n {
+            for x in 0..self.n {
+                self.look(x, y).into_iter().for_each(&mut *each);
+            }
+        }
+    }
+
     /// Lifts the nozzle off: all melt stays where it is.
     pub fn end(&mut self, left: &mut dyn FnMut(Left)) {
         for y in 0..self.n {
@@ -423,20 +445,24 @@ impl Film {
     }
 
     fn leave(&mut self, x: usize, y: usize, left: &mut dyn FnMut(Left)) {
-        let (i, c) = (self.at(x, y), &self.cells);
-        let thick = c.thick[i];
-        if thick > 0.0 {
-            self.went += f64::from(thick * self.cell * self.cell);
-            left(Left {
-                cell: self.global(x, y),
-                ground: c.top[i],
-                thick,
-                room: c.room[i],
-                hangs: c.hangs[i] > 0.0,
-                dug: c.dug[i],
-                temps: std::array::from_fn(|k| c.temps[k][i]),
-            });
+        if let Some(l) = self.look(x, y) {
+            self.went += f64::from(l.thick * self.cell * self.cell);
+            left(l);
         }
+    }
+
+    /// The melt in a cell, if there is any.
+    fn look(&self, x: usize, y: usize) -> Option<Left> {
+        let (i, c) = (self.at(x, y), &self.cells);
+        (c.thick[i] > 0.0).then(|| Left {
+            cell: self.global(x, y),
+            ground: c.top[i],
+            thick: c.thick[i],
+            room: c.room[i],
+            hangs: c.hangs[i] > 0.0,
+            dug: c.dug[i],
+            temps: std::array::from_fn(|k| c.temps[k][i]),
+        })
     }
 
     /// Moves the window along with the nozzle.

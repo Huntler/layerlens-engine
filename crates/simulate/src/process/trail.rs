@@ -21,12 +21,14 @@ struct Point {
 /// Plastic in a piece of the path, mm³, and with it: how far to the left, how thick the room for it was, what stands above the nozzle's
 /// height, and how warm it is.
 #[derive(Clone, Copy, Debug, Default)]
-struct Piece {
-    volume: f32,
+pub(super) struct Piece {
+    pub volume: f32,
     aside: f32,
     room: f32,
     above: f32,
     temps: [f32; LAYERS],
+    /// How far the nozzle really went over it, mm: it is pushed aside and swings.
+    long: f32,
 }
 
 /// Plastic in a cell that the nozzle has left.
@@ -56,69 +58,91 @@ pub(super) struct Section {
     pub temps: [f32; LAYERS],
 }
 
-/// One path from where the nozzle begins to lay until it stops.
-#[derive(Default)]
-pub(super) struct Trail {
+/// The way of the nozzle along a stretch of a path, and the plastic that lies beside it. The places are counted from the start of the path.
+#[derive(Clone, Default)]
+pub(super) struct Way {
     points: Vec<Point>,
-    pieces: Vec<Piece>,
-    /// Plastic before the start and past the end, mm³.
+    /// The pieces from number `from` on.
+    from: usize,
+    pub pieces: Vec<Piece>,
+    /// Plastic before the start of the path and past its end, mm³.
     pub spare: [f32; 2],
-    /// Length so far, mm.
-    pub long: f32,
-    /// Number of the first piece among those of all paths, from 1 on.
-    base: u32,
+    /// Pieces of the whole path, and whether the path begins here.
+    count: usize,
+    first: bool,
 }
 
-impl Trail {
-    pub fn clear(&mut self) {
-        self.base = (self.base + self.pieces.len() as u32).max(1);
-        self.points.clear();
-        self.pieces.clear();
-        (self.spare, self.long) = ([0.0; 2], 0.0);
+impl Way {
+    /// A way from `s` to `to` mm of a path of `long` mm.
+    pub fn new([s, to]: [f32; 2], long: f32) -> Self {
+        let count = pieces(long);
+        let from = ((s / PIECE) as usize).saturating_sub(2).min(count - 1);
+        let last = ((to / PIECE) as usize + 3).min(count);
+        Way { points: Vec::new(), from, pieces: vec![Piece::default(); last - from], spare: [0.0; 2], count, first: s <= 0.0 }
     }
 
-    /// The nozzle goes on by `far` mm to `at`.
-    pub fn go(&mut self, far: f32, at: [f32; 2], dir: [f32; 2]) {
-        self.long += far;
-        self.points.push(Point { s: self.long, at, dir });
-        self.pieces.resize((self.long / PIECE).ceil().max(1.0) as usize, Piece::default());
+    /// The way before it, which goes on.
+    pub fn after(&mut self, before: &Way) {
+        if before.points.is_empty() {
+            return;
+        }
+        let from = before.points.len().saturating_sub(LATELY);
+        self.points = before.points[from..].to_vec();
+        self.first = before.first && from == 0;
     }
 
-    /// Number of the piece at `s` mm of the way.
-    pub fn number(&self, s: f32) -> u32 {
-        self.base + ((s / PIECE) as u32).min(self.pieces.len().saturating_sub(1) as u32)
+    /// The nozzle goes on to `at`, `s` mm from the start of the path.
+    pub fn go(&mut self, s: f32, at: [f32; 2], dir: [f32; 2]) {
+        if let Some(p) = self.points.last() {
+            let far = (at[0] - p.at[0]).hypot(at[1] - p.at[1]);
+            let (from, step) = (p.s / PIECE, (s - p.s) / PIECE);
+            for k in (from as usize).max(self.from)..((from + step) as usize + 1).min(self.from + self.pieces.len()) {
+                let within = (from + step).min(k as f32 + 1.0) - from.max(k as f32);
+                self.pieces[k - self.from].long += far * (within / step.max(1e-6)).clamp(0.0, 1.0);
+            }
+        }
+        self.points.push(Point { s, at, dir });
     }
 
-    /// Counts a cell to the nearest place. Gives the number of its piece.
+    /// Forgets all plastic so far, but not the way.
+    pub fn empty(&mut self) {
+        self.pieces.fill(Piece::default());
+        self.spare = [0.0; 2];
+    }
+
+    /// Finds the nearest place for a cell and counts it there. Gives the number of the piece within the path.
     pub fn count(&mut self, l: &Laid) -> u32 {
         let from = self.points.len().saturating_sub(LATELY);
-        let far = |p: &Point| (l.at[0] - p.at[0]).powi(2) + (l.at[1] - p.at[1]).powi(2);
         let (mut near, mut best) = (from, f32::INFINITY);
         for (i, p) in self.points.iter().enumerate().skip(from) {
-            let d = far(p);
+            let d = (l.at[0] - p.at[0]) * (l.at[0] - p.at[0]) + (l.at[1] - p.at[1]) * (l.at[1] - p.at[1]);
             // The later one, where two are as near.
             if d <= best {
                 (near, best) = (i, d);
             }
         }
-        let Some(p) = self.points.get(near) else { return 0 };
+        let Some(p) = self.points.get(near) else { return self.from as u32 };
         let d = [l.at[0] - p.at[0], l.at[1] - p.at[1]];
         let (along, aside) = (d[0] * p.dir[0] + d[1] * p.dir[1], d[1] * p.dir[0] - d[0] * p.dir[1]);
-        if near == 0 && along < 0.0 {
+        if near == 0 && along < 0.0 && self.first {
             self.spare[0] += l.volume;
-            return self.base;
+            return 0;
         }
         if near + 1 == self.points.len() && along > 0.0 {
             self.spare[1] += l.volume;
-            return self.number(self.long);
+            return ((p.s / PIECE) as usize).min(self.count - 1) as u32;
         }
         // Shared between two pieces, by how near their middles are.
-        let step = if near > 0 { p.s - self.points[near - 1].s } else { PIECE };
-        let s = ((p.s + along.clamp(-step, step)) / PIECE - 0.5).clamp(0.0, (self.pieces.len() - 1) as f32);
-        let k = (s as usize).min(self.pieces.len() - 1);
+        let (step, far) = match near.checked_sub(1).map(|k| self.points[k]) {
+            Some(q) => (p.s - q.s, (p.at[0] - q.at[0]).hypot(p.at[1] - q.at[1]).max(1e-4)),
+            None => (PIECE, PIECE),
+        };
+        let last = self.from + self.pieces.len() - 1;
+        let s = ((p.s + step * (along / far).clamp(-1.0, 1.0)) / PIECE - 0.5).clamp(self.from as f32, last as f32);
+        let k = (s as usize).min(last);
         let f = s - k as f32;
         for (k, share) in [(k, 1.0 - f), (k + 1, f)] {
-            let Some(piece) = self.pieces.get_mut(k) else { continue };
+            let Some(piece) = self.pieces.get_mut(k - self.from) else { continue };
             let v = l.volume * share;
             piece.volume += v;
             piece.aside += v * aside;
@@ -126,7 +150,48 @@ impl Trail {
             piece.above += l.above * share;
             (0..LAYERS).for_each(|i| piece.temps[i] += v * l.temps[i]);
         }
-        self.base + k as u32
+        k as u32
+    }
+}
+
+/// How many pieces a path of `long` mm has.
+fn pieces(long: f32) -> usize {
+    (long / PIECE).ceil().max(1.0) as usize
+}
+
+/// One path from where the nozzle begins to lay until it stops.
+#[derive(Default)]
+pub(super) struct Trail {
+    pieces: Vec<Piece>,
+    /// Plastic before the start and past the end, mm³.
+    pub spare: [f32; 2],
+    long: f32,
+    /// Number of the first piece among those of all paths, from 1 on.
+    pub base: u32,
+}
+
+impl Trail {
+    /// A path of `long` mm whose first piece has the number `base`.
+    pub fn new(base: u32, long: f32) -> Self {
+        Trail { pieces: vec![Piece::default(); pieces(long)], spare: [0.0; 2], long, base }
+    }
+
+    /// Number of the first piece of the next path.
+    pub fn next(&self) -> u32 {
+        self.base + self.pieces.len() as u32
+    }
+
+    /// Adds what lies beside a stretch of it, `share` times as much.
+    pub fn add(&mut self, way: &Way, share: f32) {
+        for (p, w) in self.pieces[way.from..].iter_mut().zip(&way.pieces) {
+            p.volume += share * w.volume;
+            p.aside += share * w.aside;
+            p.room += share * w.room;
+            p.above += share * w.above;
+            (0..LAYERS).for_each(|i| p.temps[i] += share * w.temps[i]);
+            p.long += w.long;
+        }
+        (0..2).for_each(|k| self.spare[k] += share * way.spare[k]);
     }
 
     /// Plastic between two places of the way, mm³.
@@ -147,8 +212,7 @@ impl Trail {
         for k in (mid as usize).saturating_sub(reach)..(mid as usize + reach + 2).min(self.pieces.len()) {
             let weight = (1.0 - (k as f32 - mid).abs() * PIECE / OVER).max(0.0);
             let p = &self.pieces[k];
-            // The last piece may be short.
-            long += weight * (self.long - k as f32 * PIECE).clamp(0.0, PIECE);
+            long += weight * p.long;
             sum.volume += weight * p.volume;
             sum.aside += weight * p.aside;
             sum.room += weight * p.room;

@@ -32,6 +32,25 @@ impl Land {
         self.tiles.get(&tile).map_or((f32::NEG_INFINITY, f32::NEG_INFINITY), |t| (t.top[i], t.time[i]))
     }
 
+    /// What is in the cells from `low` on, `size` of them along x and y: top, time and owner, row by row.
+    pub fn copy(&self, low: [i32; 2], size: [usize; 2], to: &mut [(f32, f32, u32)]) {
+        to.fill((f32::NEG_INFINITY, f32::NEG_INFINITY, 0));
+        let high = [0, 1].map(|k| low[k] + size[k] as i32 - 1);
+        for ty in low[1].div_euclid(SIDE)..=high[1].div_euclid(SIDE) {
+            for tx in low[0].div_euclid(SIDE)..=high[0].div_euclid(SIDE) {
+                let Some(t) = self.tiles.get(&[tx, ty]) else { continue };
+                let [x0, x1] = [low[0].max(tx * SIDE), high[0].min(tx * SIDE + SIDE - 1)];
+                for y in low[1].max(ty * SIDE)..=high[1].min(ty * SIDE + SIDE - 1) {
+                    let from = ((y - ty * SIDE) * SIDE + x0 - tx * SIDE) as usize;
+                    let at = (y - low[1]) as usize * size[0] + (x0 - low[0]) as usize;
+                    for k in 0..(x1 - x0 + 1) as usize {
+                        to[at + k] = (t.top[from + k], t.time[from + k], t.owner[from + k]);
+                    }
+                }
+            }
+        }
+    }
+
     /// The piece of a line that lies on top there ([`Trail`](super::trail::Trail) numbers them), 0 for none.
     pub fn owner(&self, cell: [i32; 2]) -> u32 {
         let (tile, i) = Self::place(cell);
@@ -73,5 +92,13 @@ mod tests {
         }
         assert_eq!([[0, 0], [-1, -1], [-64, 63], [64, -65]].map(|c| land.at(c).0), [0.0, 1.0, 2.0, 3.0]);
         assert_eq!(land.at([1, 0]).0, f32::NEG_INFINITY);
+        let mut all = vec![(0.0, 0.0, 7); 130 * 131];
+        land.copy([-65, -66], [130, 131], &mut all);
+        for y in 0..131 {
+            for x in 0..130 {
+                let cell = [x as i32 - 65, y as i32 - 66];
+                assert_eq!((all[y * 130 + x].0, all[y * 130 + x].2), (land.at(cell).0, land.owner(cell)), "{cell:?}");
+            }
+        }
     }
 }

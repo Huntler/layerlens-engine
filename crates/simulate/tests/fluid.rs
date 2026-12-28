@@ -87,7 +87,8 @@ fn a_wall_gets_as_high_and_wide_as_asked() {
         assert!((z - 0.2 * l as f32 - 0.181).abs() < 0.006, "layer {l}: {z}");
         assert!(l == 0 || (w - 0.45).abs() < 0.03 && (h - 0.2).abs() < 0.012, "layer {l}: {w} by {h}");
         // The round ends are not counted.
-        assert!((volume(got.layer(l)) / (AREA * 15.0) - 0.99).abs() < 0.02);
+        let share = volume(got.layer(l)) / (AREA * 15.0);
+        assert!((share - 0.99).abs() < 0.02, "layer {l}: {share} of the plastic");
     }
 }
 
@@ -102,7 +103,8 @@ fn a_solid_field_shows_the_flow() {
         let inside = |b: &Bead| middle(b).iter().all(|c| (20.8..23.0).contains(c));
         let [w, h, z, _] = mean(got.layer(4), &inside);
         println!("flow {flow}: {w:.3} by {h:.3}, top {z:.3}, volume {:.3} of {:.3}", volume(got.layer(4)), flow * AREA * 37.0);
-        assert!((volume(got.layer(4)) / (flow * AREA * 37.0) - 0.95).abs() < 0.04);
+        let share = volume(got.layer(4)) / (flow * AREA * 37.0);
+        assert!((share - 0.95).abs() < 0.04, "flow {flow}: {share} of the plastic");
         [w, z]
     };
     let [little, right, much] = [0.85, 1.0, 1.15].map(field);
@@ -282,4 +284,20 @@ fn a_line_is_whole_up_to_a_sharp_turn() {
         println!("layer {l}: at least {:.2} of the planned cross-section, {:.3} of the filament", least / AREA, volume(got.layer(l)) / (16.0 * AREA));
         assert!(least > 0.4 * AREA, "layer {l}: {least}");
     }
+}
+
+/// Pieces of the paths are laid at the same time: how many at once must not show.
+#[test]
+fn any_number_of_threads_lays_the_same() {
+    // Crowded, so that the pieces depend on each other and are laid more than once.
+    let field = |l: usize| {
+        let line = |c: f32| if l.is_multiple_of(2) { vec![[20.0, c], [32.0, c]] } else { vec![[c, 20.0], [c, 32.0]] };
+        (0..12).map(|i| line(20.0 + i as f32 * APART)).collect()
+    };
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+        pool.install(|| print(3, 1.15, &field, &SimConfig::default()))
+    };
+    let one = run(1);
+    assert!([2, 7].into_iter().all(|n| run(n).beads == one.beads), "another number of threads, another print");
 }
