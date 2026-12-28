@@ -3,7 +3,8 @@
 //!
 //! - **What lies there.** A stretch waits for the earlier ones close to it, and sees the part with just their plastic on it. Whatever
 //!   else is done by then it does not look at, so the result does not depend on the number of threads.
-//! - **The nozzle.** If a stretch has to wait for the one before it on its path anyway, it just goes on from there. Any other in the
+//! - **The nozzle.** If a stretch has to wait for the one before it on its path anyway, or can without holding up the batch, it just goes on
+//!   from there ([`joins`]). That is exact, and nothing is laid twice. Any other in the
 //!   middle of a path begins some way early, with the pressure that those beside it had, and with as much more melt in the nozzle than planned.
 //!   Over that way the melt below the nozzle forgets how it began, and what was laid on it is thrown away.
 //!   Where the one before turns out to have had another pressure there, all of the batch is laid once more, now from what it had, for as
@@ -50,6 +51,8 @@ const TIMES: usize = 6;
 const HELPS: f32 = 0.75;
 /// Less than this share of a change at the start of a stretch is not reckoned with where it takes over: the start would jump.
 const LASTS: f32 = 0.3;
+/// So many stretches of a batch are laid at the same time, if there are that many. Not what the computer has, or the result would depend on it.
+const CORES: usize = 24;
 /// In so many steps the room below a nozzle that is set down in the middle of a path is filled.
 const FILLS: usize = 8;
 /// Of what a stretch lays at most this share is taken away or added to balance the books.
@@ -376,7 +379,8 @@ struct Hand {
 
 /// Lays all of a batch.
 pub(super) fn lay(batch: &Batch) -> Option<Vec<Done>> {
-    let needs = needs(batch);
+    let mut needs = needs(batch);
+    joins(batch, &mut needs);
     let mut starts = vec![None; needs.len()];
     let mut done = once(batch, needs.clone(), &starts, 0)?;
     let mut off = wrong(batch, &done);
@@ -439,7 +443,7 @@ fn begin(batch: &Batch, needs: &[Vec<usize>], done: &[Done], starts: &mut [Optio
     }
 }
 
-/// Whether a stretch goes on from the one before it: it has to wait for that anyway.
+/// Whether a stretch goes on from the one before it: it waits for that anyway.
 fn goes_on(batch: &Batch, needs: &[Vec<usize>], i: usize) -> bool {
     let all = batch.stretches;
     i > 0 && i < all.len() && all[i - 1].path == all[i].path && needs[i].last() == Some(&(i - 1))
@@ -500,6 +504,39 @@ fn needs(batch: &Batch) -> Vec<Vec<usize>> {
         (0..i).filter(beside).collect()
     };
     (0..all.len()).into_par_iter().map(of).collect()
+}
+
+/// Lets stretches go on from the one before them where all of the batch is done as soon even so: then nothing is laid twice, and nothing
+/// has to be guessed. All in pieces that are laid.
+fn joins(batch: &Batch, needs: &mut [Vec<usize>]) {
+    let all = batch.stretches;
+    let long = |i: usize| all[i].pieces.len();
+    // What stretch `i` takes by itself, and how soon it is done after those it needs.
+    let takes = |needs: &[Vec<usize>], i: usize| if goes_on(batch, needs, i) { long(i) } else { all[i].pieces.end - all[i].early };
+    let begins = |needs: &[Vec<usize>], ends: &[usize], i: usize| needs[i].iter().map(|j| ends[*j]).max().unwrap_or(0);
+    let mut ends = vec![0; all.len()];
+    for i in 0..all.len() {
+        ends[i] = begins(needs, &ends, i) + takes(needs, i);
+    }
+    // The longest way from the end of each to the end of the batch.
+    let mut after = vec![0; all.len()];
+    for i in (0..all.len()).rev() {
+        let way = after[i] + takes(needs, i);
+        needs[i].iter().for_each(|j| after[*j] = after[*j].max(way));
+    }
+    let work: usize = (0..all.len()).map(|i| takes(needs, i)).sum();
+    let most = ends.iter().copied().max().unwrap_or(0).max(work / CORES);
+    for i in 0..all.len() {
+        let begin = begins(needs, &ends, i);
+        ends[i] = begin + takes(needs, i);
+        if i > 0 && all[i - 1].path == all[i].path && !goes_on(batch, needs, i) {
+            let end = begin.max(ends[i - 1]) + long(i);
+            if end + after[i] <= most {
+                needs[i].push(i - 1);
+                ends[i] = end;
+            }
+        }
+    }
 }
 
 struct Run<'a> {

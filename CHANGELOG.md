@@ -8,6 +8,8 @@
   on, and cancelling works, while a long path is laid.
 - Solid layers take about half the work: a piece of a path begins with as much more melt in the nozzle as the pieces beside it had, so what is
   laid together rarely has to be laid again. Lines of infill from 20 mm on are cut into longer pieces, which is closer to the exact result.
+- Paths are only cut into pieces as far as that keeps the cores busy. Uncut is exact and less work: 5 to 20 % faster, most where the cores had
+  enough to do.
 - Paths that hang are laid together with others that stay 4 mm away from them, no longer each by itself. Saves a few percent.
 - `walls.melt_shrink` is optional now. Without a number, how much the lines of a wall draw on each other follows from the plastic and how
   each line cools.

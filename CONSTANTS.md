@@ -1,7 +1,7 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-314 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+315 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
 
 ## `channel.rs`
@@ -235,6 +235,7 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 | `TIMES` | `6` | A batch is laid at most so often, and no more once a time leaves more than this share of what was wrong. |
 | `HELPS` | `0.75` | A batch is laid at most so often, and no more once a time leaves more than this share of what was wrong. |
 | `LASTS` | `0.3` | Less than this share of a change at the start of a stretch is not reckoned with where it takes over: the start would jump. |
+| `CORES` | `24` | So many stretches of a batch are laid at the same time, if there are that many. Not what the computer has, or the result would depend on it. |
 | `FILLS` | `8` | In so many steps the room below a nozzle that is set down in the middle of a path is filled. |
 | `MOST` | `0.5` | Of what a stretch lays at most this share is taken away or added to balance the books. |
 
