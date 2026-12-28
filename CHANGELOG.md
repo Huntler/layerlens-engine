@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The fluid model uses all cores and does less work per step: it takes well under a tenth of the time. Pieces of the path are followed at
+- The fluid model uses all cores and does less work per step: it takes about a tenth of the time on 16 threads. Pieces of the path are followed at
   the same time; the result is the same with any number of threads.
 - `walls.melt_shrink` is optional now. Without a number, how much the lines of a wall draw on each other follows from the plastic and how
   each line cools.
