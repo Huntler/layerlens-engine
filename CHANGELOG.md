@@ -6,6 +6,8 @@
   the same time; the result is the same with any number of threads.
 - Large solid layers no longer keep one core busy and the others waiting: lines at 45° counted as lying beside themselves. The progress goes
   on, and cancelling works, while a long path is laid.
+- Solid layers take about half the work: a piece of a path begins with as much more melt in the nozzle as the pieces beside it had, so what is
+  laid together rarely has to be laid again. Lines of infill from 20 mm on are cut into longer pieces, which is closer to the exact result.
 - `walls.melt_shrink` is optional now. Without a number, how much the lines of a wall draw on each other follows from the plastic and how
   each line cools.
 - Fixed: the viscosity was up to 16 % off, and lines dragged differently in −x and −y than in +x and +y.

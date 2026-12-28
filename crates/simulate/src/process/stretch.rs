@@ -4,8 +4,8 @@
 //! - **What lies there.** A stretch waits for the earlier ones close to it, and sees the part with just their plastic on it. Whatever
 //!   else is done by then it does not look at, so the result does not depend on the number of threads.
 //! - **The nozzle.** If a stretch has to wait for the one before it on its path anyway, it just goes on from there. Any other in the
-//!   middle of a path begins some way early, with the pressure that those beside it had. Over that way the melt below the nozzle forgets
-//!   how it began, and what was laid on it is thrown away.
+//!   middle of a path begins some way early, with the pressure that those beside it had, and with as much more melt in the nozzle than planned.
+//!   Over that way the melt below the nozzle forgets how it began, and what was laid on it is thrown away.
 //!   Where the one before turns out to have had another pressure there, all of the batch is laid once more, now from what it had, for as
 //!   long as that helps.
 //! - **The books.** Where two stretches meet, the one hands over a little more or less melt than the other has. The difference is
@@ -16,6 +16,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use layerlens_toolpath::Feature;
 use rayon::prelude::*;
 
 use super::land::Land;
@@ -33,7 +34,9 @@ const SHORT: Cut = Cut { long: 4.0, early: 1.5, wrong: 0.03 };
 /// The same in long lines, and from which length on a line is one, mm. In fields of them the lines swing: one with too much leaves too little
 /// room for the next. A wrong start only fades over a few millimetres there, and laying all again does not mend it.
 const LONG: Cut = Cut { long: 8.0, early: 5.0, wrong: 0.06 };
-const FIELD: f32 = 30.0;
+const FIELD: f32 = 20.0;
+/// The same for walls. Few of them lie side by side, so they hardly swing, and long stretches smooth the lumps at their ends.
+const WALL: f32 = 30.0;
 /// Plastic further away than this, mm, does not matter to a line: beyond the nozzle's face and half a line.
 const NEAR: f32 = 1.2;
 /// Melt that sticks out over an edge by this much of a layer makes a floor for the next one.
@@ -105,6 +108,12 @@ pub(super) struct Line<'a> {
 }
 
 impl Line<'_> {
+    /// Whether it is to be cut as a long one.
+    fn is_long(&self) -> bool {
+        let wall = [Feature::OuterWall, Feature::InnerWall].map(|f| f as u8).contains(&self.kind.0);
+        self.long >= if wall { WALL } else { FIELD }
+    }
+
     /// How deep the melt can reach below the nozzle, mm.
     fn deep(&self) -> f32 {
         (1.6 * self.high).max(0.35)
@@ -248,6 +257,8 @@ pub(super) struct Done {
     /// Plastic in the nozzle as it begins early, mm³, and how much of a change of that is left where it takes over, and at its end.
     began: f32,
     fades: [f32; 2],
+    /// How much more plastic than planned was in the nozzle, mm³: the mean, and before the last piece.
+    extra: [f32; 2],
     /// The state of the nozzle where the next stretch begins early.
     next: Option<Start>,
 }
@@ -286,7 +297,7 @@ pub(super) struct Batch<'a> {
 pub(super) fn cut_of(pieces: &[Piece], lines: &[Line]) -> Cut {
     let near = pieces.first().map_or(0.0, |p| p.s[0] + SHORT.long);
     // It may begin on the short way from one long line to the next.
-    let long = pieces.iter().take_while(|p| p.s[0] < near).any(|p| lines[p.line as usize].long >= FIELD);
+    let long = pieces.iter().take_while(|p| p.s[0] < near).any(|p| lines[p.line as usize].is_long());
     if long { LONG } else { SHORT }
 }
 
@@ -374,8 +385,11 @@ pub(super) fn lay(batch: &Batch) -> Option<Vec<Done>> {
             break;
         }
         begin(batch, &needs, &done, &mut starts);
-        done = once(batch, needs.clone(), &starts, time)?;
-        let was = std::mem::replace(&mut off, wrong(batch, &done));
+        let next = once(batch, needs.clone(), &starts, time)?;
+        let was = std::mem::replace(&mut off, wrong(batch, &next));
+        if off < was {
+            done = next;
+        }
         if off > HELPS * was {
             break;
         }
@@ -544,24 +558,38 @@ impl Run<'_> {
         if s.early == s.pieces.start {
             // Where a path begins, nothing pushes yet.
             let feels = Feels { gap: line.gap, lift: self.starts[i].map_or(usual.lift, |s| s.feels.lift), ..Feels::default() };
-            let stored = self.starts[i].map_or(first.stored, |s| s.stored);
+            let stored = self.starts[i].map_or_else(|| self.rests(i, first), |s| s.stored);
             return Hand { film, way: Way::default(), at: first.from, plane: first.plane, feels, stored };
         }
         // As beside it, where the same kind of line is done already.
-        let (mut feels, mut n) = (usual, 0.0);
+        let (mut feels, mut extra, mut n) = (usual, 0.0, 0.0);
         for j in &self.needs[i] {
             let kind = batch.lines[batch.pieces[batch.stretches[*j].pieces.start].line as usize].kind;
             if let Some(done) = self.done[*j].get().filter(|_| kind == line.kind) {
                 n += 1.0;
                 feels.toward(&done.feels, 1.0 / n);
+                extra += (done.extra[0] - extra) / n;
             }
         }
-        // More pressure below the nozzle means more melt pressed into it.
-        let more = line.tip.gives * (feels.gap - usual.gap);
         if let Some(Start { feels, stored }) = self.starts[i] {
             return Hand { film, way: Way::default(), at: first.from, plane: first.plane, feels, stored };
         }
-        Hand { film, way: Way::default(), at: first.from, plane: first.plane, feels, stored: first.stored + more }
+        Hand { film, way: Way::default(), at: first.from, plane: first.plane, feels, stored: (first.stored + extra).max(0.0) }
+    }
+
+    /// What is in the nozzle where the path of stretch `i` begins, mm³, if the one before ended as much off its plan as those beside this one.
+    fn rests(&self, i: usize, first: &Piece) -> f32 {
+        let batch = self.batch;
+        let (mut extra, mut n) = (0.0, 0.0);
+        for d in self.needs[i].iter().filter(|j| batch.stretches[**j].last).filter_map(|j| self.done[*j].get()) {
+            n += 1.0;
+            extra += (d.extra[1] - extra) / n;
+        }
+        if i == 0 || n == 0.0 {
+            return first.stored;
+        }
+        let travel = batch.paths[batch.stretches[i].path].travel;
+        travel.after((travel.tip.stored + extra).max(0.0))[0]
     }
 
     /// The part with what the stretches before `i` have laid beside it.
@@ -646,6 +674,7 @@ impl<'a> Laying<'a> {
             last: Feels::default(),
             began: hand.stored,
             fades: [1.0; 2],
+            extra: [0.0; 2],
             next: None,
         };
         let Hand { film, way, at, plane, feels, stored } = hand;
@@ -697,6 +726,8 @@ impl<'a> Laying<'a> {
             if k == s.pieces.start {
                 self.takes_over(k, on || k > s.early);
             }
+            let extra = self.stored - batch.pieces[k].stored;
+            self.done.extra = [self.done.extra[0] + extra, extra];
             let place = self.piece(&batch.pieces[k]);
             if k >= s.pieces.start {
                 self.done.places.push(place);
@@ -705,6 +736,7 @@ impl<'a> Laying<'a> {
         let n = 1.0 / s.pieces.len() as f32;
         let f = &mut self.done.feels;
         *f = Feels { gap: f.gap * n, lift: f.lift * n, force: f.force * n, warms: f.warms * n, holds: 0.0 };
+        self.done.extra[0] *= n;
         self.done.feels.holds = self.held(s.pieces.end - 1);
         self.done.last = self.feels;
         let way = self.done.way.clone();
@@ -744,6 +776,7 @@ impl<'a> Laying<'a> {
         self.done.taken.clear();
         self.done.way.empty();
         self.done.feels = Feels::default();
+        self.done.extra = [0.0; 2];
         self.done.begins = self.stored;
         self.done.fades[0] = self.done.fades[1];
         self.done.below[0] = if holds { self.held(k) } else { 0.0 };

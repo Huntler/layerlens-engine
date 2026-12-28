@@ -1,7 +1,7 @@
 # Constants of the simulation
 
 Written by `cargo run -p layerlens-simulate --example constants > CONSTANTS.md` from the comments in the source; do not edit.
-311 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
+312 constants, 77 of them marked as estimated: no source was found, or the value was set by eye. Numbers of the
 materials are in `materials.rs` and `polymer.rs`, those of the printers in `profiles.rs` and `config.rs`.
 
 ## `channel.rs`
@@ -224,7 +224,8 @@ materials are in `materials.rs` and `polymer.rs`, those of the printers in `prof
 |---|---|---|
 | `SHORT` | `Cut { long: 4.0, early: 1.5, wrong: 0.03 }` | Length of a stretch, mm, and how much earlier it begins. |
 | `LONG` | `Cut { long: 8.0, early: 5.0, wrong: 0.06 }` | The same in long lines, and from which length on a line is one, mm. In fields of them the lines swing: one with too much leaves too little room for the next. A wrong start only fades over a few millimetres there, and laying all again does not mend it. |
-| `FIELD` | `30.0` | The same in long lines, and from which length on a line is one, mm. In fields of them the lines swing: one with too much leaves too little room for the next. A wrong start only fades over a few millimetres there, and laying all again does not mend it. |
+| `FIELD` | `20.0` | The same in long lines, and from which length on a line is one, mm. In fields of them the lines swing: one with too much leaves too little room for the next. A wrong start only fades over a few millimetres there, and laying all again does not mend it. |
+| `WALL` | `30.0` | The same for walls. Few of them lie side by side, so they hardly swing, and long stretches smooth the lumps at their ends. |
 | `NEAR` | `1.2` | Plastic further away than this, mm, does not matter to a line: beyond the nozzle's face and half a line. |
 | `FLOOR` | `0.3` | Melt that sticks out over an edge by this much of a layer makes a floor for the next one. |
 | `EVENS` | `6.0` | The pressure below the nozzle acts back on the melt in it evened out over this many cells: the grid makes it flicker. |
