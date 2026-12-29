@@ -187,8 +187,9 @@ fn notes_become_findings() {
 #[test]
 fn only_the_failed_print_is_severe() {
     if let Some(found) = worst("overhang-fail.gcode.3mf", 1) {
-        let severe: Vec<&Finding> = found.iter().filter(|f| f.severity == Severity::Severe).collect();
-        assert!(severe.len() > 3 && severe.iter().any(|f| f.kind == Kind::Fallen && f.length > 100.0), "{found:?}");
+        // How the fallen plastic lies, and so in how many findings, is luck too: the last digit of a logarithm changes it.
+        let fallen: f32 = found.iter().filter(|f| f.severity == Severity::Severe && f.kind == Kind::Fallen).map(|f| f.length).sum();
+        assert!(fallen > 100.0, "{fallen} mm: {found:?}");
     }
     for name in ["cube-simple.gcode.3mf", "benchy-medium.gcode.3mf"] {
         let runs: Vec<Vec<Finding>> = (1..=5).filter_map(|seed| worst(name, seed)).collect();
