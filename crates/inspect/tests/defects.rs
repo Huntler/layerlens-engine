@@ -6,7 +6,10 @@ use std::sync::Arc;
 use layerlens_beads::{Bead, BeadPrint, Bvh, FALLEN, Note, NoteKind, Part, Placement, STRING, build, nominal};
 use layerlens_gcode::{Cancel, Options, read_bytes, read_path, synth};
 use layerlens_inspect::{Finding, Kind, Looks, Severity, find, look, probe};
-use layerlens_simulate::{config::SimConfig, simulate};
+use layerlens_simulate::{
+    config::{Method, SimConfig},
+    simulate,
+};
 use layerlens_toolpath::{Feature, Toolpaths};
 
 fn tree(print: &BeadPrint) -> Bvh {
@@ -69,6 +72,34 @@ fn every_flaw_gets_its_name_and_size() {
     assert!(found.iter().any(|f| f.kind == Kind::Blob && f.severity == Severity::Moderate), "{found:?}");
 }
 
+/// In a closed surface one line may have what its neighbour lacks, but not all of them too little.
+#[test]
+fn a_surface_counts_as_a_whole() {
+    let line = |k: usize, width: f32| Bead {
+        a: [10.0, 10.0 + 0.45 * k as f32, 0.1],
+        b: [20.0, 10.0 + 0.45 * k as f32, 0.1],
+        width: [width; 2],
+        height: [0.2; 2],
+        feature: Feature::Bottom as u8,
+        flags: 0,
+        ..cylinder().beads[0]
+    };
+    // In pieces as short as the simulation makes them.
+    let surface = |width: &dyn Fn(usize) -> f32| {
+        let pieces = |b: Bead| {
+            (0..40).map(move |i| Bead { a: [10.0 + 0.25 * i as f32, b.a[1], 0.1], b: [10.25 + 0.25 * i as f32, b.b[1], 0.1], layer: 0, ..b })
+        };
+        let beads: Vec<Bead> = (0..20).flat_map(|k| pieces(line(k, width(k)))).collect();
+        BeadPrint { layer_starts: vec![0, beads.len() as u32], layers: vec![[0.2, 0.2]], beads, ..cylinder() }
+    };
+    let plan = tree(&surface(&|_| 0.45));
+    let found = |width: &dyn Fn(usize) -> f32| find(&surface(width), &plan, &Cancel::new()).expect("not cancelled").findings;
+    let split = found(&|k| if k % 2 == 0 { 0.75 } else { 0.15 });
+    assert!(split.iter().all(|f| f.kind != Kind::Thin && f.kind != Kind::Blob), "{split:?}");
+    let thin = found(&|_| 0.25);
+    assert!(thin.iter().any(|f| f.kind == Kind::Thin && f.severity >= Severity::Moderate), "{thin:?}");
+}
+
 #[test]
 fn what_fell_is_no_string() {
     let fell = spoiled(|b| {
@@ -114,7 +145,8 @@ fn a_probe_measures_the_line_it_touches() {
 fn demo(name: &str, seed: u64) -> Option<(Toolpaths, BeadPrint)> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo_assets").join(name);
     let paths = path.exists().then(|| read_path(&path, &Options { motion_log: true, ..Default::default() }, &(), &Cancel::new()).expect("reads"))?;
-    let print = simulate(&paths, &SimConfig { seed, ..Default::default() }, &(), &Cancel::new()).expect("simulates");
+    // Whole prints many times over: the flow of the melt would take an hour.
+    let print = simulate(&paths, &SimConfig { seed, method: Method::Process, ..Default::default() }, &(), &Cancel::new()).expect("simulates");
     Some((paths, print))
 }
 
@@ -155,8 +187,9 @@ fn notes_become_findings() {
 #[test]
 fn only_the_failed_print_is_severe() {
     if let Some(found) = worst("overhang-fail.gcode.3mf", 1) {
-        let severe: Vec<&Finding> = found.iter().filter(|f| f.severity == Severity::Severe).collect();
-        assert!(severe.len() > 3 && severe.iter().any(|f| f.kind == Kind::Fallen && f.length > 100.0), "{found:?}");
+        // How the fallen plastic lies, and so in how many findings, is luck too: the last digit of a logarithm changes it.
+        let fallen: f32 = found.iter().filter(|f| f.severity == Severity::Severe && f.kind == Kind::Fallen).map(|f| f.length).sum();
+        assert!(fallen > 100.0, "{fallen} mm: {found:?}");
     }
     for name in ["cube-simple.gcode.3mf", "benchy-medium.gcode.3mf"] {
         let runs: Vec<Vec<Finding>> = (1..=5).filter_map(|seed| worst(name, seed)).collect();

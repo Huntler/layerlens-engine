@@ -5,23 +5,23 @@ members = ["crates/toolpath", "crates/gcode", "crates/heightgrid", "crates/optic
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.3"
 edition = "2024"
 rust-version = "1.92"
 license = "CC-BY-NC-SA-4.0"
 
 [workspace.dependencies]
-layerlens-toolpath = { path = "crates/toolpath", version = "0.1.0-rc.1" }
-layerlens-gcode = { path = "crates/gcode", version = "0.1.0-rc.1" }
-layerlens-heightgrid = { path = "crates/heightgrid", version = "0.1.0-rc.1" }
-layerlens-voxel = { path = "crates/voxel", version = "0.1.0-rc.1" }
-layerlens-optics = { path = "crates/optics", version = "0.1.0-rc.1" }
-layerlens-beads = { path = "crates/beads", version = "0.1.0-rc.1" }
-layerlens-simulate = { path = "crates/simulate", version = "0.1.0-rc.1" }
-layerlens-inspect = { path = "crates/inspect", version = "0.1.0-rc.1" }
-layerlens-optimize = { path = "crates/optimize", version = "0.1.0-rc.1" }
-layerlens-render = { path = "crates/render", version = "0.1.0-rc.1", default-features = false }
-layerlens-egui = { path = "crates/egui", version = "0.1.0-rc.1" }
+layerlens-toolpath = { path = "crates/toolpath", version = "0.1.0-rc.3" }
+layerlens-gcode = { path = "crates/gcode", version = "0.1.0-rc.3" }
+layerlens-heightgrid = { path = "crates/heightgrid", version = "0.1.0-rc.3" }
+layerlens-voxel = { path = "crates/voxel", version = "0.1.0-rc.3" }
+layerlens-optics = { path = "crates/optics", version = "0.1.0-rc.3" }
+layerlens-beads = { path = "crates/beads", version = "0.1.0-rc.3" }
+layerlens-simulate = { path = "crates/simulate", version = "0.1.0-rc.3" }
+layerlens-inspect = { path = "crates/inspect", version = "0.1.0-rc.3" }
+layerlens-optimize = { path = "crates/optimize", version = "0.1.0-rc.3" }
+layerlens-render = { path = "crates/render", version = "0.1.0-rc.3", default-features = false }
+layerlens-egui = { path = "crates/egui", version = "0.1.0-rc.3" }
 egui = "0.37"
 egui-wgpu = "0.37"
 wgpu = "30"
@@ -37,6 +37,8 @@ ab_glyph = "0.2"
 log = "0.4"
 thiserror = "2"
 pollster = "0.4"
+# Vector instructions of the processor at hand, without unsafe code here.
+pulp = { version = "0.22", default-features = false, features = ["std", "x86-v3"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

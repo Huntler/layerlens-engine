@@ -44,7 +44,7 @@ pub struct Laying<'a> {
     pub time_s: f64,
 }
 
-/// Like [`simulate`]; `show` sees the print grow. Only [`Method::Process`] prints in order, so the fast method shows
+/// Like [`simulate`]; `show` sees the print grow. [`Method::Fast`] does not print in order, so it shows
 /// nothing before the end.
 pub fn simulate_live(
     paths: &Toolpaths,
@@ -80,11 +80,12 @@ pub fn simulate_live(
     stop(0.15)?;
     let air = Air::new(motion, &cfg);
     let hotend = Hotend::new(&paths.header, &cfg.printer);
+    let hotend = if cfg.method == Method::Fluid { hotend.solve(cfg.fluid.melt_zone_mm) } else { hotend };
     let loads = match cfg.kinematics_for(&paths.header) {
         Kinematics::Bedslinger => ringing::loads(motion, &materials.iter().map(|m| m.density_g_cm3).collect::<Vec<_>>()),
         _ => Vec::new(),
     };
-    if cfg.method == Method::Process {
+    if cfg.method != Method::Fast {
         let main = main_material(paths, &materials);
         let case = stress::Case { cfg: &cfg, material: &main, air };
         // Each takes long on a large print, and they do not need each other.

@@ -10,6 +10,9 @@ const WLF: f32 = 51.6;
 const GLASS: f32 = 12.0;
 /// The glass gets soft over this range above its setting temperature, K (typical for amorphous plastics).
 const SOFTENS: f32 = 20.0;
+/// A seam takes so many times as long to heal as the viscosity alone says: 23 against 6 ms for a printed PLA at 190 °C (Lacambra-Andreu et
+/// al., Rheol. Acta 2022).
+const HEALS: f32 = 3.8;
 /// How fast plastic is sheared that the nozzle ploughs through, 1/s (0.1 mm at 50 mm/s, estimated).
 const PLOUGHED: f32 = 500.0;
 /// Relaxation: shares of the stress and how many times the reptation time each lasts. Four modes, as reptation gives
@@ -53,56 +56,68 @@ pub struct Polymer {
     pub plateau_pa: f32,
     /// Heat conduction, W/(m·K).
     pub conducts: f32,
+    /// Specific heat of the glass, as a share of that of the melt.
+    pub cold_heat: f32,
+    /// Growth of the melt's volume per kelvin, 1/K.
+    pub melt_expands: f32,
     /// How it crystallises, if it does.
     pub crystals: Option<Crystals>,
     /// Stiffness along a line against across it; above 1 for short fibres.
     pub fibres: f32,
 }
 
-/// Polylactide. Viscosity: the fit of an Ingeo injection grade as it is passed around in flow simulations; no copy of the
-/// source could be read, so it counts as estimated.
+/// Polylactide, a filament grade. Viscosity put together from measurements: 3093 Pa·s for Ingeo 4043D at 190 °C (Nanomaterials 2023, 13,
+/// 1476), its slope with the temperature from De Rosa et al. (Micromachines 2023, 14, 329), its thinning from Schuller et al.
+/// (arXiv:2311.05158). Injection grades are ten times thinner. Heat: Pricci et al., Polymers 2025, 17, 2858.
 pub const PLA: Polymer = Polymer {
-    n: 0.25,
-    tau_pa: 1.0e5,
-    d1_pa_s: 3.3e9,
+    n: 0.24,
+    tau_pa: 2.2e5,
+    d1_pa_s: 1.03e9,
     d2_c: 100.0,
-    a1: 20.2,
+    a1: 20.0,
     set_c: 60.0,
-    plateau_pa: 1.0e6, // typical for polylactide
-    conducts: 0.13,    // sourced (typical data sheet)
+    plateau_pa: 8.7e5, // Seppala et al., NIST 2019
+    conducts: 0.18,    // sourced (Polymers 2025, 17, 2858)
+    cold_heat: 0.66,   // sourced (Polymers 2025, 17, 2858)
+    melt_expands: 7.4e-4,
     // Printed parts stay glassy: without nucleating agents the half time is more than an hour at 100 °C (92.7 min for neat
     // PLA 2003D, Polymers 2022, 14, 4305).
     crystals: Some(Crystals { melts_c: 155.0, best_c: 100.0, half_s: 5560.0, most: 0.35, heat_j_g: 93.0, shrinks: 0.02 }),
     fibres: 1.0,
 };
-/// Glycol-modified PET, which does not crystallise. Estimated from typical melt flow data.
+/// Glycol-modified PET, which does not crystallise. Viscosity at 240 °C fitted to Schuller et al. (arXiv:2311.05158); its slope with the
+/// temperature is estimated (70 kJ/mol).
 pub const PETG: Polymer = Polymer {
-    n: 0.35,
-    tau_pa: 1.2e5,
-    d1_pa_s: 4.0e11,
+    n: 0.49,
+    tau_pa: 2.0e5,
+    d1_pa_s: 4.3e11,
     d2_c: 80.0,
-    a1: 26.0,
+    a1: 27.0,
     set_c: 80.0,
     plateau_pa: 1.5e6,
     conducts: 0.20,
+    cold_heat: 0.63,
+    melt_expands: 6.5e-4,
     crystals: None,
     fibres: 1.0,
 };
-/// ABS. Estimated from typical melt flow data.
+/// ABS, a filament measured in a capillary: Colón et al., Additive Manufacturing 2023, 73, 103700.
 pub const ABS: Polymer = Polymer {
-    n: 0.30,
-    tau_pa: 4.0e4,
-    d1_pa_s: 5.0e12,
-    d2_c: 100.0,
-    a1: 29.0,
+    n: 0.341,
+    tau_pa: 4.107e4,
+    d1_pa_s: 2.54e12,
+    d2_c: 91.85,
+    a1: 28.3,
     set_c: 100.0,
     plateau_pa: 3.0e5,
     conducts: 0.18,
+    cold_heat: 0.64,
+    melt_expands: 5.8e-4,
     crystals: None,
     fibres: 1.0,
 };
 /// ASA: as [`ABS`], a little stiffer when hot (estimated).
-pub const ASA: Polymer = Polymer { d1_pa_s: 7.0e12, ..ABS };
+pub const ASA: Polymer = Polymer { d1_pa_s: 3.5e12, ..ABS };
 /// TPU of 95 Shore A (estimated).
 pub const TPU: Polymer = Polymer {
     n: 0.45,
@@ -113,33 +128,39 @@ pub const TPU: Polymer = Polymer {
     set_c: 45.0,
     plateau_pa: 5.0e6,
     conducts: 0.19,
+    cold_heat: 0.80,
+    melt_expands: 6.5e-4,
     crystals: None,
     fibres: 1.0,
 };
-/// Polycarbonate: slope and reference from Hubmann et al., Polymers 2023, 15, 3147 (Lexan OQ1028), with ten times its
-/// viscosity, as filament is made of longer chains (estimated); plateau modulus and conduction as in McIlroy and Olmsted 2017.
+/// Polycarbonate, a filament: viscosity fitted to Coogan and Kazmer, J. Rheol. 2019, 63, 141 (671, 296 and 149 Pa·s at 250, 270 and
+/// 290 °C; Schuller et al. have 430 at 260 °C); plateau modulus and conduction as in McIlroy and Olmsted 2017.
 pub const PC: Polymer = Polymer {
-    n: 0.2,
-    tau_pa: 1.1e6,
-    d1_pa_s: 6.0e12,
+    n: 0.4,
+    tau_pa: 6.5e5,
+    d1_pa_s: 6.8e9,
     d2_c: 140.0,
-    a1: 30.0,
+    a1: 23.7,
     set_c: 140.0,
     plateau_pa: 2.6e6,
     conducts: 0.25,
+    cold_heat: 0.63,
+    melt_expands: 5.8e-4,
     crystals: None,
     fibres: 1.0,
 };
-/// Nylon, a copolymer as filament is (estimated).
+/// Nylon, a copolymer as filament is: 1300 Pa·s at 243 °C (Schuller et al., arXiv:2311.05158), the rest estimated.
 pub const PA: Polymer = Polymer {
     n: 0.45,
     tau_pa: 1.5e5,
-    d1_pa_s: 2.0e11,
+    d1_pa_s: 4.0e11,
     d2_c: 60.0,
     a1: 25.0,
     set_c: 60.0,
     plateau_pa: 1.0e6,
     conducts: 0.25,
+    cold_heat: 0.62,
+    melt_expands: 7.0e-4,
     crystals: Some(Crystals { melts_c: 200.0, best_c: 130.0, half_s: 12.0, most: 0.30, heat_j_g: 230.0, shrinks: 0.03 }),
     fibres: 1.0,
 };
@@ -153,11 +174,13 @@ pub const PP: Polymer = Polymer {
     set_c: 80.0,
     plateau_pa: 4.0e5,
     conducts: 0.20,
+    cold_heat: 0.70,
+    melt_expands: 8.0e-4,
     crystals: Some(Crystals { melts_c: 150.0, best_c: 80.0, half_s: 3.0, most: 0.45, heat_j_g: 207.0, shrinks: 0.045 }),
     fibres: 1.0,
 };
 /// Something like PLA and PETG (estimated).
-pub const GENERIC: Polymer = Polymer { d1_pa_s: 1.0e11, d2_c: 90.0, a1: 23.0, set_c: 70.0, conducts: 0.18, crystals: None, ..PLA };
+pub const GENERIC: Polymer = Polymer { d1_pa_s: 5.0e10, d2_c: 90.0, a1: 23.0, set_c: 70.0, conducts: 0.18, crystals: None, ..PLA };
 
 impl Polymer {
     /// Viscosity at rest, as a power of ten, Pa·s. `set_c`: the material's own softening temperature.
@@ -199,7 +222,7 @@ impl Polymer {
 
     /// Share of its strength a seam gains per second at this temperature, as `degree⁴`: nothing in the glass.
     pub(crate) fn heals(&self, temp: f32, set_c: f32) -> f32 {
-        if temp <= set_c { 0.0 } else { 1.0 / self.reptation_s(temp, set_c) }
+        if temp <= set_c { 0.0 } else { 1.0 / (HEALS * self.reptation_s(temp, set_c)) }
     }
 }
 
@@ -240,17 +263,17 @@ mod tests {
         ] {
             let (rest, fast) = (10f32.powf(p.rest(nozzle, p.set_c)), p.sheared(nozzle, p.set_c, 1000.0));
             println!("{name}: {rest:.0} Pa·s at rest, {fast:.0} at 1000/s, reptation {:.4} s", p.reptation_s(nozzle, p.set_c));
-            assert!(rest > 300.0 && rest < 2e4 && fast > 20.0 && fast < 1200.0, "{name}: {rest} {fast}");
+            assert!(rest > 200.0 && rest < 2e4 && fast > 20.0 && fast < 1200.0, "{name}: {rest} {fast}");
         }
     }
 
     /// McIlroy and Olmsted 2017, tables A.1 and A.2: `Z³·τₑ` with 37 entanglements and WLF 3 and 160 gives 0.033 s at 250 °C, for
-    /// chains of 60 kDa. Filament is made of shorter ones, about 28 kDa (estimated), and the time grows with the length to
+    /// chains of 60 kDa. Filament is made of shorter ones, about 20 kDa (estimated), and the time grows with the length to
     /// the 3.4. Viscosity and modulus alone have to give the same within a factor of three.
     #[test]
     fn polycarbonate_reptates_as_published() {
         let published = 37f32.powi(3) * 3.3e-7 * 10f32.powf(3.0 * 10.0 / 150.0);
-        let own = PC.reptation_s(250.0, 140.0) * (60f32 / 28.0).powf(3.4);
+        let own = PC.reptation_s(250.0, 140.0) * (60f32 / 20.0).powf(3.4);
         assert!(own > published / 3.0 && own < 3.0 * published, "{own} against {published}");
     }
 

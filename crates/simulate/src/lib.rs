@@ -13,11 +13,15 @@
 //! print with the same config always gives the same beads. Pure CPU, no wgpu.
 #![deny(missing_docs)]
 
+mod channel;
 mod collapse;
 pub mod config;
+mod cooling;
+mod film;
 mod flow;
 mod ground;
 mod heat;
+mod lanes;
 mod lay;
 mod layer_lines;
 mod lean;

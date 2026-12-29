@@ -30,8 +30,10 @@ pub enum Kinematics {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Method {
-    /// Move by move, in print order: every line reacts to what lies there already.
+    /// Move by move, in print order, with the melt as a fluid: the flow in the hot end and below the nozzle is solved.
     #[default]
+    Fluid,
+    /// Move by move, in print order, with lines instead of a fluid: every line reacts to what lies there already, by rules.
     Process,
     /// The effects one after the other, each over the whole print.
     Fast,
@@ -110,6 +112,10 @@ pub struct Printer {
     pub bowden_mm: f32,
     /// Play of the belts: way that is lost when an axis turns round, in mm.
     pub backlash_mm: f32,
+    /// How far the nozzle gives way upwards when the melt pushes back: stiffness of gantry, belts and bed together, in N/mm (estimated).
+    pub z_stiffness_n_mm: f32,
+    /// Share of the filament asked for that the feeder really brings.
+    pub feeds: f32,
     /// Wobble of the drive gear around the motor shaft, as a fraction of the flow.
     pub feeder_eccentricity: f32,
     /// Circumference of the drive gear, in mm.
@@ -159,6 +165,8 @@ impl Default for Printer {
             advance_curve: None,
             bowden_mm: 0.0,
             backlash_mm: 0.008,
+            z_stiffness_n_mm: 200.0,
+            feeds: 1.0,
             feeder_eccentricity: 0.004,
             feeder_circumference_mm: 23.0,
             gear_ripple: 0.003,
@@ -269,8 +277,8 @@ pub struct Walls {
     pub tears_at: f32,
     /// Share of the surplus plastic that runs out past the end of a line or a sharp turn.
     pub end_bulge: f32,
-    /// Volume the plastic loses from the nozzle until it sets, as a fraction.
-    pub melt_shrink: f32,
+    /// Volume a line loses while it draws on the lines beside it, as a fraction; none: from the plastic and how each line cools.
+    pub melt_shrink: Option<f32>,
     /// Share of that loss that draws the line beside it sideways, where the layer below holds firmly.
     pub pull_share: f32,
     /// Size of the cells in which heat is followed, in mm.
@@ -279,7 +287,7 @@ pub struct Walls {
 
 impl Default for Walls {
     fn default() -> Self {
-        Self { softness: 1.0, nozzle_push_n_mm: 15.0, tears_at: 0.25, end_bulge: 0.5, melt_shrink: 0.08, pull_share: 0.5, heat_cell_mm: 0.6 }
+        Self { softness: 1.0, nozzle_push_n_mm: 15.0, tears_at: 0.25, end_bulge: 0.5, melt_shrink: None, pull_share: 0.5, heat_cell_mm: 0.6 }
     }
 }
 
@@ -305,6 +313,24 @@ impl Default for AirFlow {
     }
 }
 
+/// The nozzle as the melt sees it, and how finely the flow is solved. Only [`Method::Fluid`] uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fluid {
+    /// Diameter of the flat face around the bore, in bore diameters.
+    pub face: f32,
+    /// Length of the zone in which the filament melts, in mm; `None` takes the volume of the hot end in the file.
+    pub melt_zone_mm: Option<f32>,
+    /// Cells of the flow below the nozzle across the bore.
+    pub cells: u32,
+}
+
+impl Default for Fluid {
+    fn default() -> Self {
+        Self { face: 2.5, melt_zone_mm: None, cells: 4 }
+    }
+}
+
 /// Everything a run needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -323,6 +349,8 @@ pub struct SimConfig {
     pub walls: Walls,
     /// The air around what hangs free.
     pub air: AirFlow,
+    /// The melt in and below the nozzle.
+    pub fluid: Fluid,
     /// Per-material overrides, by filament name ("PLA"); a name the materials do not know is allowed.
     pub materials: BTreeMap<String, MaterialOverride>,
     /// The effects and their strengths.
@@ -339,6 +367,7 @@ impl Default for SimConfig {
             printer: Printer::default(),
             walls: Walls::default(),
             air: AirFlow::default(),
+            fluid: Fluid::default(),
             materials: BTreeMap::new(),
             effects: Effects::default(),
         }
@@ -620,6 +649,11 @@ impl SimConfig {
         self.effects.is_neutral()
     }
 
+    /// Whether the lines of a wall draw each other together.
+    pub(crate) fn pulls(&self) -> bool {
+        self.effects.wall_pull * self.walls.melt_shrink.unwrap_or(1.0) > 0.0
+    }
+
     /// Every number of the config, with its range, default and help.
     pub fn parameters() -> &'static [Parameter] {
         params::PARAMETERS
@@ -647,6 +681,8 @@ impl SimConfig {
             "printer.bed_unevenness_mm" => Some(self.printer.bed_unevenness_mm),
             "printer.first_layer_offset_mm" => Some(self.printer.first_layer_offset_mm),
             "printer.backlash_mm" => Some(self.printer.backlash_mm),
+            "printer.z_stiffness_n_mm" => Some(self.printer.z_stiffness_n_mm),
+            "printer.feeds" => Some(self.printer.feeds),
             "printer.head_mass_g" => Some(self.printer.head_mass_g),
             "printer.guide_friction_n" => Some(self.printer.guide_friction_n),
             "printer.feeder_eccentricity" => Some(self.printer.feeder_eccentricity),
@@ -674,7 +710,7 @@ impl SimConfig {
             "effects.curling" => Some(self.effects.curling),
             "effects.soft_walls" => Some(self.effects.soft_walls),
             "effects.wall_pull" => Some(self.effects.wall_pull),
-            "walls.melt_shrink" => Some(self.walls.melt_shrink),
+            "walls.melt_shrink" => self.walls.melt_shrink,
             "walls.pull_share" => Some(self.walls.pull_share),
             "walls.softness" => Some(self.walls.softness),
             "walls.nozzle_push_n_mm" => Some(self.walls.nozzle_push_n_mm),
@@ -686,6 +722,9 @@ impl SimConfig {
             "air.chamber_fan_m_s" => Some(self.air.chamber_fan_m_s),
             "air.holds_from" => Some(self.air.holds_from),
             "air.link_mm" => Some(self.air.link_mm),
+            "fluid.face" => Some(self.fluid.face),
+            "fluid.melt_zone_mm" => self.fluid.melt_zone_mm,
+            "fluid.cells" => Some(self.fluid.cells as f32),
             "effects.warping" => Some(self.effects.warping),
             "effects.gloss" => Some(self.effects.gloss),
             _ => None,
@@ -711,6 +750,8 @@ impl SimConfig {
             "printer.bed_unevenness_mm" => self.printer.bed_unevenness_mm = v,
             "printer.first_layer_offset_mm" => self.printer.first_layer_offset_mm = v,
             "printer.backlash_mm" => self.printer.backlash_mm = v,
+            "printer.z_stiffness_n_mm" => self.printer.z_stiffness_n_mm = v,
+            "printer.feeds" => self.printer.feeds = v,
             "printer.head_mass_g" => self.printer.head_mass_g = v,
             "printer.guide_friction_n" => self.printer.guide_friction_n = v,
             "printer.feeder_eccentricity" => self.printer.feeder_eccentricity = v,
@@ -738,7 +779,7 @@ impl SimConfig {
             "effects.curling" => self.effects.curling = v,
             "effects.soft_walls" => self.effects.soft_walls = v,
             "effects.wall_pull" => self.effects.wall_pull = v,
-            "walls.melt_shrink" => self.walls.melt_shrink = v,
+            "walls.melt_shrink" => self.walls.melt_shrink = Some(v),
             "walls.pull_share" => self.walls.pull_share = v,
             "walls.softness" => self.walls.softness = v,
             "walls.nozzle_push_n_mm" => self.walls.nozzle_push_n_mm = v,
@@ -750,6 +791,9 @@ impl SimConfig {
             "air.chamber_fan_m_s" => self.air.chamber_fan_m_s = v,
             "air.holds_from" => self.air.holds_from = v,
             "air.link_mm" => self.air.link_mm = v,
+            "fluid.face" => self.fluid.face = v,
+            "fluid.melt_zone_mm" => self.fluid.melt_zone_mm = Some(v),
+            "fluid.cells" => self.fluid.cells = v as u32,
             "effects.warping" => self.effects.warping = v,
             "effects.gloss" => self.effects.gloss = v,
             _ => return false,

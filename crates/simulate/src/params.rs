@@ -165,6 +165,24 @@ pub const PARAMETERS: &[Parameter] = &[
         help: "Lost way when an axis turns round; it flattens circles and shifts the ends of lines.",
     },
     Parameter {
+        path: "printer.z_stiffness_n_mm",
+        label: "Z stiffness",
+        unit: "N/mm",
+        min: 10.0,
+        max: 5000.0,
+        default: 200.0,
+        help: "Force that lifts the nozzle by a millimetre against the bed; a soft printer rides up where too much plastic comes out.",
+    },
+    Parameter {
+        path: "printer.feeds",
+        label: "Filament fed",
+        unit: "",
+        min: 0.7,
+        max: 1.3,
+        default: 1.0,
+        help: "Share of the filament the G-code asks for that really arrives. A printer that needs a flow ratio of 1.1 in the slicer brings about 0.9.",
+    },
+    Parameter {
         path: "printer.feeder_eccentricity",
         label: "Feeder eccentricity",
         unit: "",
@@ -354,7 +372,8 @@ pub const PARAMETERS: &[Parameter] = &[
         min: 0.0,
         max: 0.2,
         default: 0.08,
-        help: "Volume the plastic loses from the nozzle until it sets, as a fraction; more draws wall lines further in where the lines beside them are still hot.",
+        help: "Volume a line loses while it draws on the lines beside it, as a fraction; null takes it from the plastic and how each line cools. \
+               More draws wall lines further in where the lines beside them are still hot.",
     },
     Parameter {
         path: "walls.pull_share",
@@ -418,6 +437,33 @@ pub const PARAMETERS: &[Parameter] = &[
         max: 2.0,
         default: 0.5,
         help: "Length of the pieces in which a filament in the air is followed; short ones bend finer but take longer.",
+    },
+    Parameter {
+        path: "fluid.face",
+        label: "Nozzle face",
+        unit: "×",
+        min: 1.2,
+        max: 6.0,
+        default: 2.5,
+        help: "Diameter of the flat face around the hole of the nozzle, in hole diameters; a wide face presses lines flat further to the side.",
+    },
+    Parameter {
+        path: "fluid.melt_zone_mm",
+        label: "Melt zone",
+        unit: "mm",
+        min: 5.0,
+        max: 80.0,
+        default: 25.0,
+        help: "Length of the hot end in which the filament melts; null takes it from the volume in the file. A short one lets fast melt out cold.",
+    },
+    Parameter {
+        path: "fluid.cells",
+        label: "Flow cells",
+        unit: "",
+        min: 4.0,
+        max: 24.0,
+        default: 4.0,
+        help: "Cells across the hole of the nozzle in which the flow of the melt is solved; with 8 it is a little more exact and takes about six times the work.",
     },
     Parameter {
         path: "effects.ghosting",
@@ -543,8 +589,8 @@ pub const CHOICES: &[Choice] = &[
     Choice {
         path: "method",
         label: "Method",
-        options: &["process", "fast"],
-        help: "Process follows the printer move by move, and each line reacts to what was really printed before it. Fast adds the effects to the finished print.",
+        options: &["fluid", "process", "fast"],
+        help: "Fluid follows the printer move by move and solves how the melt flows in the nozzle and below it. Process does the same with lines and rules instead of a fluid, which is much faster. Fast adds the effects to the finished print.",
     },
     Choice {
         path: "enabled",
@@ -584,8 +630,8 @@ pub const MATERIAL_FIELDS: &[Parameter] = &[
         unit: "J/(g·K)",
         min: 0.5,
         max: 4.0,
-        default: 1.8,
-        help: "Energy needed to warm a gram; more keeps the heat in the layer longer.",
+        default: 2.14,
+        help: "Energy needed to warm a gram of the melt; more keeps the heat in the layer longer.",
     },
     Parameter {
         path: "expansion_per_k",
@@ -663,11 +709,12 @@ pub const MATERIAL_FIELDS: &[Parameter] = &[
 
 /// The paths of the JSON objects that hold other parameters: the top level, the printer, its axes, its input shaper,
 /// the walls, the effects and the materials. Anything else is a number or a switch.
-pub(crate) const OBJECTS: &[&str] = &["", "printer", "printer.x", "printer.y", "printer.input_shaper", "walls", "air", "effects", "materials"];
+pub(crate) const OBJECTS: &[&str] =
+    &["", "printer", "printer.x", "printer.y", "printer.input_shaper", "walls", "air", "fluid", "effects", "materials"];
 
 /// Whether the field must hold a whole number.
 pub(crate) fn is_integer(p: &Parameter) -> bool {
-    p.path == "version" || p.path == "seed"
+    ["version", "seed", "fluid.cells"].contains(&p.path)
 }
 
 /// The path of the object that holds `path`, `""` at the top level.

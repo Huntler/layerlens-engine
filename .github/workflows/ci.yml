@@ -54,6 +54,6 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --release --workspace --exclude layerlens-render
+      - run: cargo test --locked --release --no-fail-fast --workspace --exclude layerlens-render
       # One at a time: the render tests share the GPU.
       - run: cargo test --locked --release -p layerlens-render -- --test-threads=1

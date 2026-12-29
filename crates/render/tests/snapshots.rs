@@ -9,7 +9,10 @@ use layerlens_beads as beads;
 use layerlens_gcode::{self as gcode, Cancel, HeaderFilaments, synth};
 use layerlens_optics::{self as optics, Library};
 use layerlens_render::{self as render, Camera, Light, Scene, Setting, wgpu};
-use layerlens_simulate::{self as simulate, config::SimConfig};
+use layerlens_simulate::{
+    self as simulate,
+    config::{Method, SimConfig},
+};
 use layerlens_voxel::{self as voxel, Resolution};
 
 const SIZE: [u32; 2] = [256, 192];
@@ -143,7 +146,7 @@ fn bead_simulation() {
     let g = format!("M106 S255\n{}", synth::plateaus(&["#F2F0EA", "#C12E1F"], &blocks, 0.2));
     let options = gcode::Options { motion_log: true, ..Default::default() };
     let paths = gcode::read_bytes(g.as_bytes(), &options, &(), &Cancel::new()).expect("parse");
-    let print = simulate::simulate(&paths, &SimConfig::default(), &(), &Cancel::new()).expect("simulate");
+    let print = simulate::simulate(&paths, &SimConfig { method: Method::Process, ..Default::default() }, &(), &Cancel::new()).expect("simulate");
     let bvh = beads::build(&print, &Default::default(), &Cancel::new()).expect("tree");
     let filaments = paths.header_filaments(&Library::builtin());
     let scene = Scene::with_beads(&gpu.device, &gpu.queue, Arc::new(gpu.volume(&paths)), &bvh, &filaments, Setting::studio());

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 const DEFAULT_JSON: &str = r#"{
   "version": 1,
   "enabled": true,
-  "method": "process",
+  "method": "fluid",
   "seed": 1,
   "printer": {
     "kinematics": "bedslinger",
@@ -23,6 +23,8 @@ const DEFAULT_JSON: &str = r#"{
     "advance_curve": null,
     "bowden_mm": 0,
     "backlash_mm": 0.008,
+    "z_stiffness_n_mm": 200,
+    "feeds": 1,
     "feeder_eccentricity": 0.004,
     "feeder_circumference_mm": 23,
     "gear_ripple": 0.003,
@@ -40,8 +42,9 @@ const DEFAULT_JSON: &str = r#"{
     "acceleration": null,
     "corner_velocity": null
   },
-  "walls": { "softness": 1, "nozzle_push_n_mm": 15, "tears_at": 0.25, "end_bulge": 0.5, "melt_shrink": 0.08, "pull_share": 0.5, "heat_cell_mm": 0.6 },
+  "walls": { "softness": 1, "nozzle_push_n_mm": 15, "tears_at": 0.25, "end_bulge": 0.5, "melt_shrink": null, "pull_share": 0.5, "heat_cell_mm": 0.6 },
   "air": { "part_fan_m_s": 3, "side_fan_m_s": 1.5, "chamber_fan_m_s": 0.2, "holds_from": 0.3, "link_mm": 0.5 },
+  "fluid": { "face": 2.5, "melt_zone_mm": null, "cells": 4 },
   "materials": { "PLA": { "oozing": 1.0 } },
   "effects": {
     "ghosting": 1, "flow": 1, "layer_lines": 1, "top_surface": 1, "seams": 1,

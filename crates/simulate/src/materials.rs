@@ -7,15 +7,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::clamp;
+use crate::lanes::{F8, WIDE};
 use crate::params;
 use crate::polymer::{self, Polymer};
 
 /// How one filament behaves, in the units the stages use.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialProps {
-    /// Density of the melt, g/cm³.
+    /// Density at room temperature, g/cm³.
     pub density_g_cm3: f32,
-    /// Specific heat capacity, J/(g·K).
+    /// Specific heat capacity of the melt, J/(g·K).
     pub heat_capacity_j_gk: f32,
     /// Linear thermal expansion, 1/K.
     pub expansion_per_k: f32,
@@ -39,17 +40,98 @@ pub struct MaterialProps {
     pub polymer: Polymer,
 }
 
+/// The step in the heat capacity at the glass transition is spread over this range to both sides, K (typical of DSC curves).
+const STEPS: f32 = 6.0;
+/// Room temperature, at which filament is measured and fed, °C.
+pub(crate) const ROOM_C: f32 = 25.0;
+
+impl MaterialProps {
+    /// Specific heat at a temperature, J/(g·K): it steps up where the glass softens.
+    pub(crate) fn heat_at(&self, temp: f32) -> f32 {
+        let melt = ((temp - self.set_temp_c) / (2.0 * STEPS) + 0.5).clamp(0.0, 1.0);
+        self.heat_capacity_j_gk * (self.polymer.cold_heat + (1.0 - self.polymer.cold_heat) * melt)
+    }
+
+    /// [`Self::heat_at`] for eight at a time.
+    #[inline(always)]
+    pub(crate) fn heat_at_all(&self, temp: F8) -> F8 {
+        let (all, one) = (F8::all, F8::all(1.0));
+        let melt = ((temp - all(self.set_temp_c)) / all(2.0 * STEPS) + all(0.5)).max(F8::ZERO).min(one);
+        all(self.heat_capacity_j_gk) * (all(self.polymer.cold_heat) + all(1.0 - self.polymer.cold_heat) * melt)
+    }
+
+    /// [`Self::across`] for eight at a time.
+    #[inline(always)]
+    pub(crate) fn across_all(&self, temp: F8, to: F8, capacity: F8) -> F8 {
+        let (set, steps) = (F8::all(self.set_temp_c), F8::all(STEPS));
+        let (was, is) = (temp - set, to - set);
+        let on = was.min(is).lt(steps).and(was.max(is).gt(-steps));
+        let mut out = to;
+        if on.any() {
+            for k in 0..WIDE {
+                out.0[k] = self.across(temp.0[k], to.0[k], capacity.0[k]);
+            }
+        }
+        out
+    }
+
+    /// Heat in a gram against that at the softening temperature, J/g.
+    pub(crate) fn enthalpy(&self, temp: f32) -> f32 {
+        let (cold, x) = (self.polymer.cold_heat, (temp - self.set_temp_c).clamp(-STEPS, STEPS));
+        // The integral of `heat_at` over the ramp, and the even parts beside it.
+        let ramp = |x: f32| cold * x + (1.0 - cold) * (x + STEPS).powi(2) / (4.0 * STEPS);
+        let even = if temp > self.set_temp_c { 1.0 } else { cold };
+        self.heat_capacity_j_gk * (ramp(x) - ramp(0.0) + even * (temp - self.set_temp_c - x))
+    }
+
+    /// Temperature at which a gram holds this much heat against the softening temperature, °C: [`Self::enthalpy`] turned round.
+    pub(crate) fn temp_of(&self, enthalpy: f32) -> f32 {
+        let (cold, h) = (self.polymer.cold_heat, enthalpy / self.heat_capacity_j_gk);
+        // Where the ramp ends, and in it `a·x² + b·x`.
+        let (low, high) = (-STEPS * (1.0 + 3.0 * cold) / 4.0, STEPS * (3.0 + cold) / 4.0);
+        let above = if h >= high {
+            STEPS + h - high
+        } else if h <= low {
+            -STEPS + (h - low) / cold
+        } else {
+            let (a, b) = ((1.0 - cold) / (4.0 * STEPS), (1.0 + cold) / 2.0);
+            2.0 * h / (b + (b * b + 4.0 * a * h).max(0.0).sqrt())
+        };
+        self.set_temp_c + above
+    }
+
+    /// Temperature of a gram of `temp` °C that takes up `joules`, J/g.
+    pub(crate) fn warmed(&self, temp: f32, joules: f32) -> f32 {
+        let capacity = self.heat_at(temp);
+        self.across(temp, temp + joules / capacity, capacity)
+    }
+
+    /// Where a gram of `temp` °C ends up that would reach `to` if its heat capacity stayed `capacity`, that at `temp`.
+    #[inline]
+    pub(crate) fn across(&self, temp: f32, to: f32, capacity: f32) -> f32 {
+        // Clear of the ramp the capacity is constant, and nothing is lost to rounding on the way there and back.
+        let (was, is) = (temp - self.set_temp_c, to - self.set_temp_c);
+        if was.min(is) >= STEPS || was.max(is) <= -STEPS { to } else { self.temp_of(self.enthalpy(temp) + capacity * (to - temp)) }
+    }
+
+    /// Volume at a temperature against that at room temperature: the glass grows slowly, the melt faster.
+    pub(crate) fn swollen(&self, temp: f32) -> f32 {
+        let glass = 3.0 * self.expansion_per_k * (temp.min(self.set_temp_c) - ROOM_C);
+        1.0 + glass + self.polymer.melt_expands * (temp - self.set_temp_c).max(0.0)
+    }
+}
+
 /// PLA: the reference material and the source of the neutral values.
 pub const PLA: MaterialProps = MaterialProps {
-    density_g_cm3: 1.24,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.8, // sourced (typical data sheet)
-    expansion_per_k: 68e-6,  // sourced (typical data sheet)
-    set_temp_c: 60.0,        // sourced (typical data sheet)
-    nozzle_c: 215.0,         // sourced (typical data sheet)
-    pressure_lag: 1.0,       // estimated (PLA is the neutral case)
-    oozing: 1.0,             // estimated (PLA is the neutral case)
-    gloss: 1.0,              // estimated (satin PLA)
-    stiffness_gpa: 3.5,      // sourced (typical data sheet)
+    density_g_cm3: 1.24,      // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.14, // sourced (Polymers 2025, 17, 2858)
+    expansion_per_k: 68e-6,   // sourced (typical data sheet)
+    set_temp_c: 60.0,         // sourced (typical data sheet)
+    nozzle_c: 215.0,          // sourced (typical data sheet)
+    pressure_lag: 1.0,        // estimated (PLA is the neutral case)
+    oozing: 1.0,              // estimated (PLA is the neutral case)
+    gloss: 1.0,               // estimated (satin PLA)
+    stiffness_gpa: 3.5,       // sourced (typical data sheet)
     warp_tendency: 1.0,
     polymer: polymer::PLA,
 };
@@ -57,7 +139,7 @@ pub const PLA: MaterialProps = MaterialProps {
 /// PETG: pushes late, oozes, and stays shiny.
 pub const PETG: MaterialProps = MaterialProps {
     density_g_cm3: 1.27,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.2, // sourced (typical data sheet)
+    heat_capacity_j_gk: 1.9, // typical of the melt
     expansion_per_k: 60e-6,  // sourced (typical data sheet)
     set_temp_c: 80.0,        // sourced (typical data sheet)
     nozzle_c: 240.0,         // sourced (typical data sheet)
@@ -72,7 +154,7 @@ pub const PETG: MaterialProps = MaterialProps {
 /// ABS: the classic warmer.
 pub const ABS: MaterialProps = MaterialProps {
     density_g_cm3: 1.04,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.4, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.2, // typical of the melt
     expansion_per_k: 90e-6,  // sourced (typical data sheet)
     set_temp_c: 100.0,       // sourced (typical data sheet)
     nozzle_c: 245.0,         // sourced (typical data sheet)
@@ -87,7 +169,7 @@ pub const ABS: MaterialProps = MaterialProps {
 /// ASA: ABS for outdoors, warps about as much.
 pub const ASA: MaterialProps = MaterialProps {
     density_g_cm3: 1.07,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.3, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.1, // typical of the melt
     expansion_per_k: 95e-6,  // sourced (typical data sheet)
     set_temp_c: 100.0,       // sourced (typical data sheet)
     nozzle_c: 250.0,         // sourced (typical data sheet)
@@ -102,7 +184,7 @@ pub const ASA: MaterialProps = MaterialProps {
 /// TPU: soft, so it hardly sags, hardly warps, but pushes very late and oozes.
 pub const TPU: MaterialProps = MaterialProps {
     density_g_cm3: 1.21,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.7, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.0, // typical of the melt
     expansion_per_k: 150e-6, // sourced (typical data sheet)
     set_temp_c: 45.0,        // sourced (typical data sheet)
     nozzle_c: 225.0,         // sourced (typical data sheet)
@@ -116,15 +198,15 @@ pub const TPU: MaterialProps = MaterialProps {
 
 /// Polycarbonate: hot, stiff, and warps as much as ABS.
 pub const PC: MaterialProps = MaterialProps {
-    density_g_cm3: 1.20,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.6, // between the solid's 1.2 and the melt's 1.92 (Polymers 2023, 15, 3147)
-    expansion_per_k: 68e-6,  // sourced (typical data sheet)
-    set_temp_c: 140.0,       // sourced (Polymers 2023, 15, 3147)
-    nozzle_c: 270.0,         // sourced (typical data sheet)
-    pressure_lag: 1.0,       // estimated
-    oozing: 0.8,             // estimated
-    gloss: 1.4,              // estimated
-    stiffness_gpa: 2.3,      // sourced (typical data sheet)
+    density_g_cm3: 1.20,      // sourced (typical data sheet)
+    heat_capacity_j_gk: 1.92, // sourced (Polymers 2023, 15, 3147)
+    expansion_per_k: 68e-6,   // sourced (typical data sheet)
+    set_temp_c: 140.0,        // sourced (Polymers 2023, 15, 3147)
+    nozzle_c: 270.0,          // sourced (typical data sheet)
+    pressure_lag: 1.0,        // estimated
+    oozing: 0.8,              // estimated
+    gloss: 1.4,               // estimated
+    stiffness_gpa: 2.3,       // sourced (typical data sheet)
     warp_tendency: 1.0,
     polymer: polymer::PC,
 };
@@ -132,7 +214,7 @@ pub const PC: MaterialProps = MaterialProps {
 /// Nylon: crystallises, shrinks and oozes.
 pub const PA: MaterialProps = MaterialProps {
     density_g_cm3: 1.12,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.9, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.6, // typical of the melt
     expansion_per_k: 90e-6,  // sourced (typical data sheet)
     set_temp_c: 60.0,        // sourced (typical data sheet)
     nozzle_c: 260.0,         // sourced (typical data sheet)
@@ -147,7 +229,7 @@ pub const PA: MaterialProps = MaterialProps {
 /// Polypropylene: light, soft, and lets go of nearly every plate.
 pub const PP: MaterialProps = MaterialProps {
     density_g_cm3: 0.90,     // sourced (typical data sheet)
-    heat_capacity_j_gk: 1.9, // sourced (typical data sheet)
+    heat_capacity_j_gk: 2.6, // typical of the melt
     expansion_per_k: 110e-6, // sourced (typical data sheet)
     set_temp_c: 80.0,        // where it is solid enough: it has no glass above room temperature (estimated)
     nozzle_c: 230.0,         // sourced (typical data sheet)
@@ -162,7 +244,7 @@ pub const PP: MaterialProps = MaterialProps {
 /// Anything not recognised: a PLA-like middle ground.
 pub const GENERIC: MaterialProps = MaterialProps {
     density_g_cm3: 1.15,     // estimated
-    heat_capacity_j_gk: 1.5, // estimated
+    heat_capacity_j_gk: 2.0, // estimated
     expansion_per_k: 80e-6,  // estimated
     set_temp_c: 70.0,        // estimated
     nozzle_c: 235.0,         // estimated
@@ -332,6 +414,21 @@ impl MaterialOverride {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heat_and_volume_grow_with_the_temperature() {
+        for (name, m) in BUILTIN {
+            let mut sum = 0.0;
+            for k in 0..220 {
+                let t = 20.0 + k as f32;
+                sum += m.heat_at(t + 0.5);
+                assert!(((m.enthalpy(t + 1.0) - m.enthalpy(20.0)) - sum).abs() < 0.02 * sum + 0.05, "{name} at {t}");
+                assert!((m.temp_of(m.enthalpy(t)) - t).abs() < 0.05, "{name}: {} is not {t}", m.temp_of(m.enthalpy(t)));
+            }
+            let melt = m.swollen(m.nozzle_c);
+            assert!(m.swollen(ROOM_C) == 1.0 && melt > 1.05 && melt < 1.2, "{name}: {melt}");
+        }
+    }
 
     #[test]
     fn kinds_match_loosely() {
